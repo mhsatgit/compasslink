@@ -9,7 +9,9 @@ test(
   "PowerShell scripts parse and ADB follows the SDK, PATH and user cache in order",
   { skip: process.platform !== "win32" },
   (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "compasslink-sdk-"));
+    // Windows runners can pass an 8.3 path in TEMP that PowerShell expands.
+    const temp = fs.realpathSync.native(os.tmpdir());
+    const fixture = fs.mkdtempSync(path.join(temp, "compasslink-sdk-"));
     t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     const checkout = path.join(fixture, "checkout");
     fs.mkdirSync(path.join(checkout, "scripts"), { recursive: true });
