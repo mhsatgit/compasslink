@@ -2,6 +2,7 @@ package com.compasslink3d
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Shader
@@ -139,19 +140,35 @@ internal fun Context.controlPicker(types: List<ControlType>, selected: (ControlT
 
 internal class LayoutPreview(context: Context) : FrameLayout(context) {
     private val miniature = ControllerCanvas(context, editing = false, miniature = true)
+    private val frame = FrameLayout(context)
     var profile: ControllerProfile? = null
         set(value) {
             field = value
-            miniature.originalAppearance = value?.let { !it.builtIn && it.hybrid?.originalAppearance == true } == true
-            miniature.render(value?.controls.orEmpty())
-            contentDescription = value?.let { "${it.orientation.title} layout preview of ${it.name}" }
-            requestLayout()
+            refreshLayout()
         }
+    private var previewOrientation = ProfileOrientation.LANDSCAPE
 
     init {
-        background = context.angularSurface(PANEL_COLOR, CANVAS_ACCENT)
-        setPadding(context.px(3), context.px(3), context.px(3), context.px(3))
-        addView(miniature.apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }, LayoutParams(-1, -1))
+        frame.background = context.angularSurface(PANEL_COLOR, CANVAS_ACCENT)
+        val inset = context.px(3)
+        frame.setPadding(inset, inset, inset, inset)
+        miniature.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        frame.addView(miniature, LayoutParams(-1, -1))
+        addView(frame, LayoutParams(-1, -1))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshLayout()
+    }
+
+    private fun refreshLayout() {
+        val layout = profile?.playLayout(resources.configuration.layoutOrientation)
+        previewOrientation = layout?.orientation ?: ProfileOrientation.LANDSCAPE
+        miniature.originalAppearance = layout?.let { !it.builtIn && it.hybrid?.originalAppearance == true } == true
+        miniature.render(layout?.controls.orEmpty())
+        contentDescription = layout?.let { "${it.orientation.title} layout preview of ${it.name}" }
+        requestLayout()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -160,19 +177,19 @@ internal class LayoutPreview(context: Context) : FrameLayout(context) {
         val display = resources.displayMetrics
         val longSide = maxOf(display.widthPixels, display.heightPixels).coerceAtLeast(1)
         val shortSide = minOf(display.widthPixels, display.heightPixels).coerceAtLeast(1)
-        val aspect = if (profile?.orientation == ProfileOrientation.PORTRAIT) shortSide.toFloat() / longSide
+        val aspect = if (previewOrientation == ProfileOrientation.PORTRAIT) shortSide.toFloat() / longSide
             else longSide.toFloat() / shortSide
-        val fittedWidth = min(w - paddingLeft - paddingRight, ((h - paddingTop - paddingBottom) * aspect).roundToInt()).coerceAtLeast(0)
-        val fittedHeight = (fittedWidth / aspect).roundToInt()
-        miniature.measure(MeasureSpec.makeMeasureSpec(fittedWidth, MeasureSpec.EXACTLY),
+        val fittedWidth = min(w, (h * aspect).roundToInt())
+        val fittedHeight = min(h, (fittedWidth / aspect).roundToInt())
+        frame.measure(MeasureSpec.makeMeasureSpec(fittedWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(fittedHeight, MeasureSpec.EXACTLY))
         setMeasuredDimension(w, h)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val x = (width - miniature.measuredWidth) / 2
-        val y = (height - miniature.measuredHeight) / 2
-        miniature.layout(x, y, x + miniature.measuredWidth, y + miniature.measuredHeight)
+        val x = (width - frame.measuredWidth) / 2
+        val y = (height - frame.measuredHeight) / 2
+        frame.layout(x, y, x + frame.measuredWidth, y + frame.measuredHeight)
     }
 }
 

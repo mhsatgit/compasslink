@@ -23,6 +23,12 @@ internal val ControllerProfile.orientationPolicy get() = hybrid?.orientation ?: 
 internal val ControllerProfile.lockedOrientation get() = orientationPolicy.locked
 internal val ControllerProfile.legacyOrientationChoice get() = hybrid == null && usesTilt
 
+internal fun ControllerProfile.withOrientationPolicy(policy: OrientationPolicy) =
+    copy(hybrid = (hybrid ?: HybridSettings(hybrid = false)).copy(orientation = policy))
+
+internal fun ControllerProfile.playLayout(deviceOrientation: ProfileOrientation) =
+    layoutFor(lockedOrientation ?: deviceOrientation)
+
 internal fun ControllerProfile.layoutFor(orientation: ProfileOrientation): ControllerProfile {
     if (this.orientation == orientation) return this
     val positions = if (orientation == ProfileOrientation.PORTRAIT) {

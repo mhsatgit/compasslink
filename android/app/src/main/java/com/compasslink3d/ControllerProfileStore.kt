@@ -11,6 +11,7 @@ import java.io.OutputStream
 
 internal class ControllerProfileStore(context: Context, private val codec: ProfileCodec) {
     private val file = AtomicFile(File(context.filesDir, "controller-profiles.json"))
+    private val builtInOrientations = context.getSharedPreferences("built-in-orientations", Context.MODE_PRIVATE)
     private var custom = emptyList<ControllerProfile>()
     private var activeId = DEFAULT_PROFILE_ID
     private var readable = true
@@ -39,10 +40,23 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         }
     }
 
-    val profiles: List<ControllerProfile> get() = BUILT_IN_PROFILES + custom
+    val profiles: List<ControllerProfile> get() = BUILT_IN_PROFILES.map(::configuredBuiltIn) + custom
     val active: ControllerProfile get() = find(activeId) ?: DEFAULT_PROFILE
 
-    fun find(id: String) = profiles.firstOrNull { it.id == id }
+    fun find(id: String) = BUILT_IN_PROFILES.firstOrNull { it.id == id }?.let(::configuredBuiltIn)
+        ?: custom.firstOrNull { it.id == id }
+
+    private fun configuredBuiltIn(profile: ControllerProfile): ControllerProfile {
+        val stored = builtInOrientations.getString(profile.id, null)
+        val policy = OrientationPolicy.entries.firstOrNull { it.name == stored }
+        return if (policy == null) profile else profile.withOrientationPolicy(policy)
+    }
+
+    fun setOrientation(id: String, policy: OrientationPolicy) {
+        val profile = requireNotNull(find(id)) { "Profile does not exist" }
+        if (profile.builtIn) builtInOrientations.edit().putString(id, policy.name).apply()
+        else save(profile.withOrientationPolicy(policy))
+    }
 
     fun select(id: String) {
         val profile = requireNotNull(find(id)) { "Profile does not exist" }

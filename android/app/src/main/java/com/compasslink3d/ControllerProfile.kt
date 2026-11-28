@@ -158,6 +158,14 @@ internal data class ControllerProfile(
     val motion: MotionSettings? = null,
     val hybrid: HybridSettings? = null,
 ) {
+    fun withoutControl(id: String): ControllerProfile = copy(
+        controls = controls.filterNot { it.id == id },
+        hybrid = hybrid?.let { settings ->
+            settings.copy(quickSwitch = settings.quickSwitch - id,
+                gyroControl = settings.gyroControl?.takeUnless { it.control == id })
+        },
+    )
+
     val requiresHybridTouchLook: Boolean
         get() = controls.any { it.type == ControlType.TOUCH_LOOK && it.style.visible } &&
             (controls.any { control -> control.style.visible && control.bindings.values.any { it.supports(OutputMode.GAMEPAD) } } ||

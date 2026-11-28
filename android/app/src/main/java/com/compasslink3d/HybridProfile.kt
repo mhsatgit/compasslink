@@ -7,6 +7,9 @@ internal enum class OrientationPolicy(val title: String, val locked: ProfileOrie
     SYSTEM("Follow system rotation", null),
     PORTRAIT("Lock portrait", ProfileOrientation.PORTRAIT),
     LANDSCAPE("Lock landscape", ProfileOrientation.LANDSCAPE),
+    ;
+
+    val shortTitle get() = locked?.title ?: "System"
 }
 
 internal enum class TouchHaptics { OFF, LIGHT, MEDIUM, STRONG }

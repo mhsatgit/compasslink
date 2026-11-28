@@ -2,8 +2,8 @@ node_modules/
 .tools/
 .gradle/
 .kotlin/
-android/.gradle/
-android/.kotlin/
+.externalNativeBuild/
+.cxx/
 android/local.properties
 android/**/build/
 work/
@@ -22,6 +22,7 @@ dist/
 *.tgz
 *.zip
 .idea/
+*.iml
 .vscode/
 .env
 .env.*
@@ -38,9 +39,3 @@ controller-authorization.json
 *.trace
 controller-profiles.json
 key.properties
-
-# Local planning, reviews, and captures
-/Plan.md
-/fix.md
-/fix-assets/
-/docs/screens/

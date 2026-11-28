@@ -24,16 +24,18 @@ The Android companion uses an ADB reverse tunnel over USB or wireless debugging.
 
 ## Tech Stack
 
-| Category         | Technology                             | Purpose                                                                   |
-| ---------------- | -------------------------------------- | ------------------------------------------------------------------------- |
-| Android app      | Kotlin, Android SensorManager          | Touch layouts, motion processing, profile storage, and sensor acquisition |
-| Dashboard        | JavaScript, HTML Canvas, CSS           | 3D orientation, telemetry, and controller diagnostics                     |
-| Desktop receiver | Node.js built-ins                      | Loopback TCP receiver, input routing, and read-only HTTP API              |
-| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2 | Keyboard and mouse output, virtual USB devices, and XInput readback       |
-| Transport        | Android Debug Bridge                   | Pairing, USB or wireless connection, and reverse tunneling                |
-| Android build    | Android Gradle Plugin, Gradle, JDK     | APK builds and verification                                               |
+| Category         | Technology                                        | Purpose                                                                   |
+| ---------------- | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| Android app      | Kotlin, Android SensorManager                     | Touch layouts, motion processing, profile storage, and sensor acquisition |
+| Dashboard        | JavaScript, HTML Canvas, CSS                      | 3D orientation, telemetry, and controller diagnostics                     |
+| Desktop receiver | Node.js built-ins                                 | Loopback TCP receiver, input routing, and read-only HTTP API              |
+| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2            | Keyboard and mouse output, virtual USB devices, and XInput readback       |
+| Transport        | Android Debug Bridge                              | Pairing, USB or wireless connection, and reverse tunneling                |
+| Android build    | Android Gradle Plugin, Gradle, Android Studio JBR | APK builds and verification                                               |
 
 ## Getting Started
+
+Use the **prebuilt APK** to run CompassLink with the Windows dashboard. Use **Android Studio** to edit the Android project or build your own APK.
 
 ### Requirements
 
@@ -55,10 +57,9 @@ Run the following commands from the folder containing `package.json`.
 ### Method 1 — Prebuilt APK and PC Dashboard
 
 1. Install the [prebuilt CompassLink3D.apk](apk/CompassLink3D.apk) on your phone. Android may ask you to allow installation from the app you opened the file with. The included APK is debug-signed.
-2. Download ADB and start the receiver.
+2. Start the receiver.
 
    ```powershell
-   npm run setup:adb
    npm start
    ```
 
@@ -74,29 +75,28 @@ Run the following commands from the folder containing `package.json`.
 
 4. Open the [local dashboard](http://127.0.0.1:8000). Tap **Check link** in the phone app if needed, then open **Sensors** or **Controllers**.
 
-The prebuilt connection commands open the installed app and set up the tunnel. This method needs only ADB and Node.js.
+The connection command uses ADB to create the tunnel and open the installed APK. It uses ADB from an existing Android SDK or your `PATH` when available. Otherwise, the first connection downloads and verifies Google's Platform-Tools 37.0.3 in your Windows user cache. The download needs an internet connection. [Google Platform-Tools and license](https://developer.android.com/tools/releases/platform-tools)
 
-### Method 2 — Build the APK from Source
+### Method 2 — Develop in Android Studio
 
-1. Install development dependencies and the local Android toolchain, then build the APK.
+1. Install **Android Studio Rabbit 2 (2026.2.2 Patch 3)** or a later release that supports Android Gradle Plugin (AGP) 9.5. In Android Studio, choose **Open** and select the repository's `android/` folder. The `app` run configuration uses the module in `android/app/`. [Android Studio releases](https://developer.android.com/studio/releases)
+2. Open **Tools → SDK Manager** and confirm the **Android SDK Location**. Install these packages and accept the SDK licenses.
+   - **SDK Platforms** — Install **Android 17 / API 37.0** (`platforms;android-37.0`).
+   - **SDK Tools** — Enable **Show Package Details** and install **Android SDK Build-Tools 37.0.0** and the current stable **Android SDK Platform-Tools** (37.0.3 or later recommended). The project pins Build-Tools 37.0.0. Keep that version installed alongside any newer versions. [SDK Manager guide](https://developer.android.com/studio/intro/update)
+   - **Optional emulator** — Install **Android Emulator** and an Android system image for API 26 or later, then create a virtual device in **Device Manager**.
+3. Under **Settings → Build, Execution, Deployment → Build Tools → Gradle**, use Android Studio's bundled **JBR 25** for the Gradle JVM and the **Gradle wrapper** distribution. Sync the project. The checked-in configuration pins Gradle **9.9.1**, AGP **9.5.1**, and the Gradle daemon to **JDK 25**. Android Studio records the SDK path in `android/local.properties`. Edit Kotlin, resources, and the manifest under `android/app/src/main/`. [Gradle JDK configuration](https://developer.android.com/build/jdks)
+4. Select **app**, choose your phone or emulator, and click **Run**. To generate a standalone debug APK, use **Build → Generate App Bundles or APKs → Generate APKs** with the `debug` variant selected. The APK is at `android/app/build/outputs/apk/debug/app-debug.apk`.
+5. Start the desktop receiver with `npm start` from the repository root. In another terminal, open the companion and set up the ADB tunnel and controller authorization.
 
-   ```powershell
-   npm ci
-   npm run setup:android
-   npm run build:android
-   ```
+   | Device connection                    | Command                                          |
+   | ------------------------------------ | ------------------------------------------------ |
+   | USB after deployment from Studio     | `npm run connect:usb -- -SkipInstall`            |
+   | Wireless debugging, first pairing    | `npm run connect:wireless -- -Pair -SkipInstall` |
+   | Wireless debugging, paired in Studio | `npm run connect:wireless -- -SkipInstall`       |
 
-   The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Setup keeps the toolchain under `.tools/`.
+   These connection commands select a physical phone. If you generated the APK without deploying it, use `-Reinstall` in place of `-SkipInstall`. In-place updates require the same signing key. If you switch from the prebuilt APK to a local debug build signed with a different key, export any saved controller profiles before uninstalling the existing app.
 
-2. Start the desktop receiver with `npm start`. In a second terminal, connect the phone and install the build.
-
-   | Connection               | Command                                        |
-   | ------------------------ | ---------------------------------------------- |
-   | USB                      | `npm run connect:usb -- -Reinstall`            |
-   | Wireless, first pairing  | `npm run connect:wireless -- -Pair -Reinstall` |
-   | Wireless, already paired | `npm run connect:wireless -- -Reinstall`       |
-
-   For later connections, omit `-Reinstall` to reuse the installed app. Use it again after rebuilding to apply Android code changes. In-place updates require an APK signed with the same key as the installed app.
+The Windows scripts look for the SDK in `android/local.properties`, `ANDROID_HOME`, the legacy `ANDROID_SDK_ROOT`, and `%LOCALAPPDATA%\Android\Sdk`, in that order. `npm run build:android` is available for terminal builds. If Android Studio is installed in a custom location, set `ANDROID_STUDIO_JBR` to its `jbr` directory for this command.
 
 ### Start Streaming
 
@@ -109,9 +109,9 @@ Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in
 ### Play and Edit Profiles
 
 - Open **Controllers**, select a profile, and tap **Play**. Wait for it to synchronize before using the controls. Open the play options with **Pause**, Android Back, or Escape. From there, choose **Resume Play** or **End session**.
-- Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add** for controls and **Properties** for their bindings, appearance, and behavior. Use the profile’s **More** menu to rename, duplicate, or export the layout.
+- Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add** for controls and **Properties** for their bindings, appearance, and behavior. Tap the trash icon at the upper-left corner of a control on the editor canvas to remove it. Use **Undo** to restore a deleted control before leaving the editor.
 - For mouse camera control, add **Pointer and motion → Full-screen touch-look**. Start a drag outside other controls. Use separate buttons for mouse clicks and adjust sensitivity in the editor or play options.
-- In the layout settings, choose an orientation policy and optional touch haptics. Add **Switch profile** and select a target to change profiles during play. Switching releases held input and waits for the next profile to synchronize.
+- On **Controllers**, select a profile and choose **System**, **Portrait**, or **Landscape** beside its preview. The setting applies to that profile during play, and the preview updates immediately. **System** follows the current device orientation. In the editor, use layout settings for optional touch haptics. Add **Switch profile** and select a target to change profiles during play. Switching releases held input and waits for the next profile to synchronize.
 - Configure motion in the editor and tap **Recenter** in Play Mode while holding the phone comfortably. Gyro aim can use a dedicated control or an existing button such as a shoulder button, with hold or toggle behavior.
 - Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The orientation icon in the tools cycles through system rotation, portrait, and landscape. Paused options follow device rotation.
 - Drag the white preview handle down to collapse the preview or up to reopen it. Tapping the handle also works. In landscape, use the navigation menu to switch between labels and icons.
@@ -156,17 +156,24 @@ Pass options after npm’s `--` separator.
 | `-Pair`                | Pair before connecting wirelessly                                                       |
 | `-PairAddress IP:PORT` | Supply the pairing address and enter the code interactively                             |
 | `-Reinstall`           | Install the source-built APK again, using a `connect:usb` or `connect:wireless` command |
+| `-SkipInstall`         | Set up the tunnel and launch the already installed companion                            |
 
 ## Build Configuration
 
-| Component                     | Configuration                          |
-| ----------------------------- | -------------------------------------- |
-| JDK                           | 25                                     |
-| Gradle                        | 9.9.1, pinned in the wrapper           |
-| Android Gradle Plugin         | 9.5.1 with built-in Kotlin compilation |
-| Compile SDK / Build Tools     | 37.0 / 37.0.0                          |
-| Target / minimum Android API  | 35 / 26                                |
-| Java / Kotlin bytecode target | 17                                     |
+| Component                     | Configuration                                                       |
+| ----------------------------- | ------------------------------------------------------------------- |
+| Android Studio                | Rabbit 2 (2026.2.2 Patch 3) or a later release with AGP 9.5 support |
+| Gradle JDK                    | 25 (Android Studio bundled JBR)                                     |
+| Gradle                        | 9.9.1, pinned in the wrapper                                        |
+| Android Gradle Plugin         | 9.5.1 with built-in Kotlin compilation                              |
+| Android SDK Platform          | Android 17 / API 37.0                                               |
+| Android SDK Build-Tools       | 37.0.0, pinned in the app module                                    |
+| Android SDK Platform-Tools    | 37.0.3 or later recommended                                         |
+| Target / minimum Android API  | 35 / 26                                                             |
+| Java / Kotlin bytecode target | 17                                                                  |
+| Android JVM test dependencies | JUnit 4.13.2, org.json 20240303                                     |
+
+Android Studio resolves Gradle and Android dependencies from the configured repositories. The desktop receiver uses Node.js built-ins. Run `npm ci` from the repository root to install the development formatter before running the desktop checks.
 
 ## Project Structure
 
@@ -178,7 +185,7 @@ Pass options after npm’s `--` separator.
 | `pc/dashboard.js`, `pc/orientation.js`                   | Dashboard rendering, quaternion math, and telemetry                               |
 | `pc/controller.js`, `pc/windows-input.js`, `pc/gamepad/` | Input validation, routing, and Windows output state                               |
 | `pc/windows/`                                            | Native Windows input and virtual-device helpers                                   |
-| `scripts/`                                               | Tool setup, builds, connections, source export, and cleanup                       |
+| `scripts/`                                               | Android builds and connections, Windows runtime setup, and cleanup                |
 | `tests/`                                                 | Desktop and integration tests                                                     |
 
 ## Streaming Behavior
@@ -198,14 +205,16 @@ The dashboard and API listen on `127.0.0.1:8000`.
 
 ## Running Tests and Maintenance
 
+In Android Studio, run the tests under `android/app/src/test/` or run `assembleDebug`, `lintDebug`, and `testDebugUnitTest` from the Gradle tool window. The Windows terminal equivalent is `npm run test:android`.
+
 ```powershell
+npm ci
 npm test
 npm run format:check
-npm run test:android
 npm run start:gamepad -- -BuildOnly
 ```
 
-Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. Use `npm run export:source` for a source-only ZIP. With builds stopped, `npm run clean` removes generated files. Add `-- -BuildCaches` for a clean Android rebuild.
+Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. With builds stopped, `npm run clean` removes temporary build outputs. Close Android Studio before running `npm run clean -- -BuildCaches` to remove the project's Android build outputs and caches.
 
 For optional native tests with the Windows helper and driver running, use PowerShell.
 
@@ -221,10 +230,11 @@ node --test tests/gamepad-native.test.js
 - **Virtual gamepad stays inactive** — Verify the driver and helper, then check that an XInput slot is available.
 - **A game ignores keyboard or mouse input** — Keep the game and receiver at the same Windows privilege level. Some games ignore software-injected input. The virtual-device helper also provides USB HID keyboard output.
 - **Motion output is idle** — Check sensor availability, the active mapping, and the gyro enable control. Tap **Recenter** to capture a new neutral pose.
-- **The app behaves like an earlier build** — Reconnect using the source connection command with `-Reinstall`.
+- **The app behaves like an earlier build** — Deploy again with Android Studio's **Run** button, then reconnect. If you generated an APK for manual installation, use `-Reinstall`.
 
 ## References and Attribution
 
 - [Android Debug Bridge and wireless debugging](https://developer.android.com/tools/adb)
+- [Android Studio Gradle JDK settings](https://developer.android.com/build/jdks)
 - [Android motion sensors and device coordinates](https://developer.android.com/develop/sensors-and-location/sensors/sensors_motion)
 - The Windows helper uses pinned HIDMaestro binaries and retrieves their upstream notices during setup.

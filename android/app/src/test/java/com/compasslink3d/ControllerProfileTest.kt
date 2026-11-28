@@ -254,6 +254,67 @@ class ControllerProfileTest {
         assertEquals(OrientationPolicy.SYSTEM, codec.decode(codec.encode(explicit)).orientationPolicy)
     }
 
+    @Test fun profileOrientationPreservesAuthoredGeometryAndUsesTheMatchingPlayLayout() {
+        val portrait = ProfileOrientation.PORTRAIT
+        val landscape = ProfileOrientation.LANDSCAPE
+        val builtIn = XBOX_PROFILE.withOrientationPolicy(OrientationPolicy.PORTRAIT)
+        assertEquals(landscape, builtIn.orientation)
+        assertEquals(XBOX_PROFILE.layoutFor(portrait).controls, builtIn.playLayout(landscape).controls)
+        assertEquals(portrait, builtIn.playLayout(landscape).orientation)
+        assertEquals(landscape, XBOX_PROFILE.playLayout(landscape).orientation)
+
+        val template = HYBRID_TEMPLATES.first { it.id == "hybrid-fps" }
+        val custom = template.duplicate("Orientation test", 16)
+        for (policy in OrientationPolicy.entries) {
+            val configured = custom.withOrientationPolicy(policy)
+            val restored = codec.decode(codec.encode(configured))
+            assertEquals(custom.controls, restored.controls)
+            assertEquals(custom.hybrid!!.copy(orientation = policy), restored.hybrid)
+            for (device in ProfileOrientation.entries) {
+                val play = restored.playLayout(device)
+                assertEquals(policy.locked ?: device, play.orientation)
+                assertEquals(custom.controls, play.controls)
+            }
+        }
+        val legacy = TILT_RACING_PROFILE.duplicate("Old tilt", 7)
+        val followsDevice = codec.decode(codec.encode(legacy.withOrientationPolicy(OrientationPolicy.SYSTEM)))
+        assertFalse(followsDevice.legacyOrientationChoice)
+        assertEquals(portrait, followsDevice.playLayout(portrait).orientation)
+        assertEquals(landscape, followsDevice.playLayout(landscape).orientation)
+    }
+
+    @Test fun deletingEachControlTypeCanBeUndoneAndLeavesAValidProfile() {
+        for (type in ControlType.entries) {
+            val control = newControl(type)
+            val neighbor = newControl(ControlType.BUTTON).copy(style = ControlStyle(visible = false))
+            val switches = if (type == ControlType.PROFILE_SWITCH) mapOf(control.id to XBOX_PROFILE.id) else emptyMap()
+            val profile = ControllerProfile("delete-test", "Delete test", 10, 20, controls = listOf(control, neighbor),
+                hybrid = HybridSettings(hybrid = false, quickSwitch = switches))
+            val history = EditorHistory(profile)
+            val deleted = profile.withoutControl(control.id)
+            history.commit(deleted)
+            assertEquals(listOf(neighbor), codec.decode(codec.encode(history.current)).controls)
+            assertTrue(history.current.hybrid!!.quickSwitch.isEmpty())
+            history.undo()
+            assertEquals(profile, history.current)
+            history.redo()
+            assertEquals(deleted, history.current)
+        }
+    }
+
+    @Test fun deletingGyroActivationOrSwitchKeepsOtherProfileSettings() {
+        val fps = HYBRID_TEMPLATES.first { it.id == "hybrid-fps" }
+        val options = fps.hybrid!!
+        val source = options.gyroControl!!
+        val switch = options.quickSwitch.keys.single()
+        val withoutActivation = codec.decode(codec.encode(fps.withoutControl(source.control)))
+        assertEquals(options.copy(gyroControl = null), withoutActivation.hybrid)
+        assertEquals("DEDICATED", withoutActivation.hybridDescriptor(OutputMode.HYBRID)
+            .getJSONObject("gyroActivation").getString("source"))
+        val withoutSwitch = codec.decode(codec.encode(fps.withoutControl(switch)))
+        assertEquals(options.copy(quickSwitch = emptyMap()), withoutSwitch.hybrid)
+    }
+
     @Test fun malformedHybridSettingsAndMissingActivationOrSwitchReferencesAreRejected() {
         val original = HYBRID_TEMPLATES.first { it.id == "hybrid-fps" }
         val options = original.hybrid!!

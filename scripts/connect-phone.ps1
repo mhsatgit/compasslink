@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 if ($SkipInstall -and $Reinstall) { throw 'Use either -SkipInstall or -Reinstall, not both.' }
 $projectRoot = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot/toolchain.ps1"
-$adb = Resolve-Adb
+$adb = Resolve-Adb -Bootstrap
 
 function Assert-Endpoint([string]$Endpoint) {
     if ($Endpoint.Length -gt 259 -or $Endpoint -notmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]*:[0-9]{1,5}$') {
@@ -52,7 +52,7 @@ if ($Mode -eq 'Wireless') {
 $deviceState = & $adb -s $serial get-state
 if ($LASTEXITCODE -ne 0 -or $deviceState -ne 'device') { throw 'Phone is unauthorized or offline. Check debugging settings and reconnect.' }
 if ($SkipInstall) {
-    Write-Host 'Skipping APK installation. The prebuilt CompassLink companion must already be installed on your phone.'
+    Write-Host 'Skipping APK installation. CompassLink must already be installed on your phone.'
 } else {
     $installed = @()
     if (!$Reinstall) {
@@ -64,9 +64,9 @@ if ($SkipInstall) {
     }
     if ($Reinstall -or !($installed -match '^package:com\.compasslink3d\s*$')) {
         $apk = "$projectRoot/android/app/build/outputs/apk/debug/app-debug.apk"
-        if (!(Test-Path $apk)) { throw 'Run npm run build:android first' }
+        if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { throw 'Build the debug APK in Android Studio first, or deploy with Run and rerun this command with -SkipInstall.' }
         & $adb -s $serial install --no-streaming -r $apk
-        if ($LASTEXITCODE -ne 0) { throw 'APK installation failed' }
+        if ($LASTEXITCODE -ne 0) { throw 'APK installation failed. Check the ADB output for the reason.' }
     } else {
         Write-Host 'Companion already installed; skipping installation. Use -Reinstall after rebuilding the app.'
     }
@@ -103,6 +103,6 @@ if ($LASTEXITCODE -eq 0 -and ($launchOutput -match 'its current task has been br
     $launchOutput = & $adb @launchArgs
 }
 if ($LASTEXITCODE -ne 0 -or ($launchOutput -match 'Error:|Error type|Exception')) {
-    throw 'Unable to open companion app. If using -SkipInstall, install the prebuilt CompassLink APK on the phone first. See the README quick start.'
+    throw 'Unable to open CompassLink. Verify that the companion app is installed on the connected device.'
 }
 Write-Host "$Mode tunnel ready. Run npm start, open http://127.0.0.1:8000, and open Sensors or Controllers on your phone."

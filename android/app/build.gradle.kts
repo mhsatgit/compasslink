@@ -14,7 +14,7 @@ android {
     }
     namespace = "com.compasslink3d"
     compileSdk {
-        // Match the platform package installed by setup: platforms/android-37.0.
+        // Android Studio SDK Manager package: platforms;android-37.0.
         version = release(37) { minorApiLevel = 0 }
     }
     buildToolsVersion = "37.0.0"

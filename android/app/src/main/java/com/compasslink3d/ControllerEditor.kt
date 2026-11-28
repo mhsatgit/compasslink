@@ -2,9 +2,11 @@ package com.compasslink3d
 
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ScrollView
 import java.util.UUID
 
@@ -28,7 +30,10 @@ internal class ControllerEditor(
     val draft get() = history.current
     val selection get() = selected
     private var selected: String? = null
-    private val canvas = ControllerEditorCanvas(context, ::select, ::drag)
+    private val deleteLayer = FrameLayout(context).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
+    private val deleteButtons = mutableMapOf<String, ImageButton>()
+    private val deleteSize = context.px(36)
+    private val canvas = ControllerEditorCanvas(context, ::select, ::drag, ::layoutDeleteButtons)
     private val title = context.heading("")
     private val detail = context.hint("")
     private val historyButton = context.iconButton("Undo and redo", R.drawable.ic_controller_history) { showHistory() }
@@ -87,6 +92,7 @@ internal class ControllerEditor(
         setBackgroundColor(CANVAS_BACKGROUND)
         window.insetContent(this, 0, protectSystemBars = false)
         addView(canvas, FrameLayout.LayoutParams(-1, -1))
+        addView(deleteLayer, FrameLayout.LayoutParams(-1, -1))
         addMovableAction(pencil, "editor-tools")
         addView(resumeCanvas, FrameLayout.LayoutParams(-1, -1))
         addView(tools, portraitTools)
@@ -111,6 +117,7 @@ internal class ControllerEditor(
         cancelDrag()
         canvasOnly = value
         pencil.visibility = if (value) View.VISIBLE else View.GONE
+        deleteLayer.visibility = if (value) View.VISIBLE else View.GONE
         resumeCanvas.visibility = if (value) View.GONE else View.VISIBLE
         tools.visibility = if (value) View.GONE else View.VISIBLE
         window.immersive(true)
@@ -225,6 +232,32 @@ internal class ControllerEditor(
         if (finished) commit(next) else canvas.render(next.controls)
     }
 
+    private fun layoutDeleteButtons(corners: List<Pair<LayoutControl, LayoutPoint>>) {
+        val ids = corners.mapTo(HashSet()) { it.first.id }
+        for (id in deleteButtons.keys - ids) deleteLayer.removeView(deleteButtons.remove(id))
+        val maxX = (canvas.width - deleteSize).coerceAtLeast(0).toFloat()
+        val maxY = (canvas.height - deleteSize).coerceAtLeast(0).toFloat()
+        for ((control, corner) in corners) {
+            val label = "Delete ${control.displayName}"
+            val button = deleteButtons.getOrPut(control.id) {
+                context.iconButton(label, R.drawable.ic_controller_delete) { deleteControl(control.id) }.apply {
+                    background = InsetDrawable(background, context.px(4))
+                    val padding = context.px(9)
+                    setPadding(padding, padding, padding, padding)
+                    minimumWidth = deleteSize
+                    minimumHeight = deleteSize
+                    deleteLayer.addView(this, FrameLayout.LayoutParams(deleteSize, deleteSize, Gravity.TOP or Gravity.START))
+                }
+            }
+            if (button.contentDescription != label) {
+                button.contentDescription = label
+                button.tooltipText = label
+            }
+            button.translationX = (corner.x.toFloat() - deleteSize / 2f).coerceIn(0f, maxX)
+            button.translationY = (corner.y.toFloat() - deleteSize / 2f).coerceIn(0f, maxY)
+        }
+    }
+
     private fun append(control: LayoutControl) {
         if (history.current.controls.size == MAX_CONTROLS) return
         val placed = canvas.clamp(control)
@@ -270,7 +303,7 @@ internal class ControllerEditor(
     private fun arrange(control: LayoutControl) {
         if (control.type == ControlType.TOUCH_LOOK) {
             context.choose(control.displayName, listOf("Delete control", "Select a control")) {
-                if (it == 0) commit(history.current.copy(controls = history.current.controls.filterNot { item -> item.id == control.id }))
+                if (it == 0) deleteControl(control.id)
                 else chooseControl()
             }
             return
@@ -295,15 +328,19 @@ internal class ControllerEditor(
                     if (control.type == ControlType.PROFILE_SWITCH) switchTarget(copy, add = true)
                     else append(copy)
                 }
-                3 -> {
-                    controls.removeAt(index)
-                    val options = history.current.hybrid
-                    commit(history.current.copy(controls = controls,
-                        hybrid = options?.copy(quickSwitch = options.quickSwitch - control.id)))
-                }
+                3 -> deleteControl(control.id)
                 4 -> canvas.uniformResize = !canvas.uniformResize
                 5 -> chooseControl()
             }
+        }
+    }
+
+    private fun deleteControl(id: String) {
+        cancelDrag()
+        val profile = history.current
+        commit(profile.withoutControl(id))
+        if (profile.hybrid?.gyroControl?.control == id) {
+            android.widget.Toast.makeText(context, "Gyro now uses its dedicated activation control.", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -361,8 +398,7 @@ internal class ControllerEditor(
     private fun cycleOrientation() {
         val profile = history.current
         val next = OrientationPolicy.entries[(profile.orientationPolicy.ordinal + 1) % OrientationPolicy.entries.size]
-        val options = profile.hybrid ?: HybridSettings(hybrid = false)
-        commit(profile.copy(orientation = next.locked ?: profile.orientation, hybrid = options.copy(orientation = next)))
+        commit(profile.withOrientationPolicy(next))
     }
 
     private fun configureGyroSource(profile: ControllerProfile, options: HybridSettings) {

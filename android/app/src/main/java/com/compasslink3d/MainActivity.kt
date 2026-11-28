@@ -492,6 +492,7 @@ class MainActivity : Activity() {
             "wireless" -> "Wireless debugging"
             else -> "ADB tunnel"
         }
+        val previewParams = LinearLayout.LayoutParams(-1, px(76), 1f)
         val content = builderRoot().apply {
             addView(heading("CompassLink").apply { textSize = 32f })
             addView(hint("PC connection"))
@@ -548,19 +549,29 @@ class MainActivity : Activity() {
                 .apply { setPadding(0, px(18), 0, px(6)) })
             val recent = profiles.active
             addView(controlPanel().apply {
-                addView(LayoutPreview(this@MainActivity).apply { profile = recent },
-                    LinearLayout.LayoutParams(-1, px(76)))
+                addView(LayoutPreview(this@MainActivity).apply { profile = recent }, previewParams)
                 addView(heading(recent.name))
                 addView(actionRow(builderButton("Play controller", true, R.drawable.ic_controller_play) { playController(recent) }))
-            })
+            }, LinearLayout.LayoutParams(-1, -2, 1f))
         }
-        mountDestination(Destination.CONNECT, ScrollView(this).apply { addView(content) })
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val height = MeasureSpec.getSize(heightMeasureSpec)
+                previewParams.height = if (resources.configuration.layoutOrientation == ProfileOrientation.LANDSCAPE)
+                    maxOf(px(76), height / 2) else px(76)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            isFillViewport = true
+            addView(content)
+        }
+        mountDestination(Destination.CONNECT, scroll)
     }
 
     private fun showProfiles() {
         browse()
         editorOrigin = null
-        val screen = ControllerProfiles(this, profiles, ::playController,
+        val screen = ControllerProfiles(this, profiles, { playController(it) },
             ::showEditor, ::importProfile, ::exportProfile, ::recoverProfiles, librarySelection, libraryScroll)
         library = screen
         mountDestination(Destination.CONTROLLERS, screen.view)

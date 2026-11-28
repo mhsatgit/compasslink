@@ -23,29 +23,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "25"
-      - name: Extract a clean source export
+      - name: Install packages in the runner's Android SDK
         shell: pwsh
         run: |
-          npm run export:source
+          $platform = Join-Path $env:ANDROID_HOME 'platforms/android-37.0/android.jar'
+          $buildTools = Join-Path $env:ANDROID_HOME 'build-tools/37.0.0/aapt2.exe'
+          if ((Test-Path $platform -PathType Leaf) -and (Test-Path $buildTools -PathType Leaf)) { exit 0 }
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          & $sdkmanager --sdk_root="$env:ANDROID_HOME" 'platforms;android-37.0' 'build-tools;37.0.0'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          New-Item -ItemType Directory -Path dist/source-check | Out-Null
-          tar.exe -xf "dist/CompassLink3D-v$version-source.zip" -C dist/source-check
-      - name: Set up the Android toolchain
-        shell: pwsh
-        working-directory: dist/source-check
-        run: |
-          # The project's build scripts resolve Java from the source export.
-          New-Item -ItemType Directory -Path .tools | Out-Null
-          New-Item -ItemType Junction -Path .tools/jdk -Target $env:JAVA_HOME | Out-Null
-          npm run setup:android
       - name: Build and test the Android app
-        working-directory: dist/source-check
-        run: npm run test:android
+        shell: pwsh
+        working-directory: android
+        run: .\gradlew.bat --no-daemon --console=plain assembleDebug lintDebug testDebugUnitTest

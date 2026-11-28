@@ -1,14 +1,51 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
 test(
-  "PowerShell scripts parse and toolchain overrides external installations",
-  {
-    skip: process.platform !== "win32",
-  },
-  () => {
+  "PowerShell scripts parse and ADB follows the SDK, PATH and user cache in order",
+  { skip: process.platform !== "win32" },
+  (t) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "compasslink-sdk-"));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const checkout = path.join(fixture, "checkout");
+    fs.mkdirSync(path.join(checkout, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(checkout, "android"));
+    fs.copyFileSync(
+      path.join(__dirname, "..", "scripts", "toolchain.ps1"),
+      path.join(checkout, "scripts", "toolchain.ps1"),
+    );
+    const sdk = path.join(fixture, "Android SDK é");
+    const adb = path.join(sdk, "platform-tools", "adb.exe");
+    fs.mkdirSync(path.dirname(adb), { recursive: true });
+    fs.writeFileSync(adb, "fixture");
+    const pathAdb = path.join(fixture, "bin", "adb.exe");
+    const cachedAdb = path.join(
+      fixture,
+      "CompassLink3D",
+      "platform-tools",
+      "37.0.3",
+      "adb.exe",
+    );
+    for (const executable of [pathAdb, cachedAdb]) {
+      fs.mkdirSync(path.dirname(executable), { recursive: true });
+      fs.writeFileSync(executable, "fixture");
+    }
+    const jdk = path.join(fixture, "Android Studio", "jbr");
+    fs.mkdirSync(path.join(jdk, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(jdk, "bin", "java.exe"), "fixture");
+    fs.writeFileSync(path.join(jdk, "bin", "javac.exe"), "fixture");
+    fs.writeFileSync(path.join(jdk, "release"), 'JAVA_VERSION="25.0.9"\n');
+    const properties = path.join(checkout, "android", "local.properties");
+    const original = `# Owned by Android Studio\nsdk.dir=${sdk
+      .replaceAll("\\", "\\\\")
+      .replace(":", "\\:")
+      .replace("é", "\\u00e9")}\n`;
+    fs.writeFileSync(properties, original);
+
     const result = spawnSync(
       "powershell.exe",
       [
@@ -23,21 +60,27 @@ test(
       [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
       if ($errors.Count) { throw ($errors | Out-String) }
     }
-    . ./scripts/toolchain.ps1
-    [void](Get-Command Get-FileHash -ErrorAction Stop)
-    Initialize-AndroidEnvironment
-    if ((Test-Path Env:ANDROID_SDK_HOME) -or (Test-Path Env:ANDROID_PREFS_ROOT)) {
-      throw 'Deprecated preference-location variables were not cleared.'
-    }
-    $gradle = Get-GradleDistribution
-    @{
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    . (Join-Path $env:COMPASS_TEST_CHECKOUT 'scripts/toolchain.ps1')
+    Initialize-AndroidBuild
+    $locations = @{
       java = $env:JAVA_HOME
       sdk = $env:ANDROID_HOME
       sdkRoot = $env:ANDROID_SDK_ROOT
-      cache = $env:GRADLE_USER_HOME
-      androidUser = $env:ANDROID_USER_HOME
-      gradle = $gradle.Executable
-    } | ConvertTo-Json -Compress
+      adb = Resolve-Adb
+    }
+    $compassProjectRoot = $PWD.Path + '/unused-sdk-fixture'
+    $env:ANDROID_HOME = 'C:\\external\\android-sdk'
+    $locations.sdkWithoutProperties = Resolve-AndroidSdk
+    Remove-Item Env:ANDROID_HOME
+    $env:ANDROID_SDK_ROOT = 'C:\\external\\legacy-sdk'
+    $locations.sdkFromLegacyEnvironment = Resolve-AndroidSdk
+    $env:ANDROID_SDK_ROOT = Join-Path $env:COMPASS_TEST_CHECKOUT 'missing-sdk'
+    $env:PATH = Join-Path $env:LOCALAPPDATA 'bin'
+    $locations.adbFromPath = Resolve-Adb -Bootstrap
+    $env:PATH = ''
+    $locations.adbFromCache = Resolve-Adb -Bootstrap
+    $locations | ConvertTo-Json -Compress
   `,
       ],
       {
@@ -46,25 +89,27 @@ test(
         windowsHide: true,
         env: {
           ...process.env,
-          JAVA_HOME: "C:\\external-java",
-          ANDROID_HOME: "C:\\external-sdk",
-          ANDROID_SDK_ROOT: "C:\\other-sdk",
-          GRADLE_USER_HOME: "C:\\external-cache",
-          ANDROID_USER_HOME: "C:\\external-preferences",
-          ANDROID_SDK_HOME: "C:\\conflicting-legacy-parent",
-          ANDROID_PREFS_ROOT: "C:\\another-conflicting-parent",
+          COMPASS_TEST_CHECKOUT: checkout,
+          LOCALAPPDATA: fixture,
+          ANDROID_STUDIO_JBR: jdk,
+          ANDROID_HOME: "C:\\external\\unused-sdk",
+          ANDROID_SDK_ROOT: "C:\\external\\unused-legacy-sdk",
         },
       },
     );
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     const locations = JSON.parse(result.stdout);
-    const tools = path.join(__dirname, "..", ".tools");
-    for (const [name, location] of Object.entries(locations)) {
-      assert.ok(
-        location.startsWith(tools + path.sep),
-        `${name} escaped .tools`,
-      );
-    }
-    assert.equal(locations.sdkRoot, locations.sdk);
+    assert.equal(locations.java, jdk);
+    assert.equal(locations.sdk, sdk);
+    assert.equal(locations.sdkRoot, sdk);
+    assert.equal(locations.adb, adb);
+    assert.equal(locations.adbFromPath, pathAdb);
+    assert.equal(locations.adbFromCache, cachedAdb);
+    assert.equal(locations.sdkWithoutProperties, "C:\\external\\android-sdk");
+    assert.equal(
+      locations.sdkFromLegacyEnvironment,
+      "C:\\external\\legacy-sdk",
+    );
+    assert.equal(fs.readFileSync(properties, "utf8"), original);
   },
 );

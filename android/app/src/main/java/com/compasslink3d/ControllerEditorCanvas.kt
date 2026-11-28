@@ -9,6 +9,7 @@ internal class ControllerEditorCanvas(
     context: Context,
     private val select: (String?) -> Unit,
     private val change: (LayoutControl, Boolean) -> Unit,
+    private val layoutDeleteButtons: (List<Pair<LayoutControl, LayoutPoint>>) -> Unit,
 ) : ControllerCanvas(context, editing = true) {
     private enum class Gesture { MOVE, RESIZE, ROTATE }
     private data class Drag(
@@ -47,8 +48,15 @@ internal class ControllerEditorCanvas(
     }
 
     override fun onPhysicalLayout() {
-        val active = drag ?: return
-        if (viewport == null || physical.none { it.model.id == active.original.id }) drag = null
+        drag?.let { active ->
+            if (viewport == null || physical.none { it.model.id == active.original.id }) drag = null
+        }
+        layoutDeleteButtons(buildList {
+            models.firstOrNull { it.type == ControlType.TOUCH_LOOK }?.let { add(it to LayoutPoint(0.0, 0.0)) }
+            for ((control, box) in physical) {
+                add(control to box.world(LayoutPoint(-box.width / 2, -box.height / 2)))
+            }
+        })
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

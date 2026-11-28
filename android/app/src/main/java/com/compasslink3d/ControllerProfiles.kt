@@ -10,7 +10,7 @@ import android.widget.ScrollView
 internal class ControllerProfiles(
     private val context: Context,
     private val store: ControllerProfileStore,
-    private val onPlay: (ControllerProfile, ProfileOrientation) -> Unit,
+    private val onPlay: (ControllerProfile) -> Unit,
     private val onEdit: (ControllerProfile, Boolean) -> Unit,
     private val onImport: () -> Unit,
     private val onExport: (ControllerProfile, Boolean) -> Unit,
@@ -21,14 +21,13 @@ internal class ControllerProfiles(
         private set
     private val scroll = ScrollView(context)
     val scrollY get() = scroll.scrollY
-    private var playOrientation = selected().orientation
     private val list = context.builderRoot()
     private val preview = LayoutPreview(context)
     private val drawer = PreviewDrawer(context, preview)
     private val name = context.heading("")
     private val details = context.hint("")
     private val edit = context.builderButton("Edit", icon = R.drawable.ic_controller_edit) { edit() }
-    private val orientationButton = context.builderButton(playOrientation.title, icon = R.drawable.ic_controller_phone) { chooseOrientation() }
+    private val orientationButton = context.builderButton("", icon = R.drawable.ic_controller_rotate) { chooseOrientation() }
 
     val view: View = context.builderRoot().apply {
         addView(context.heading("CompassLink").apply { textSize = 15f; setTextColor(CANVAS_ACCENT) })
@@ -49,7 +48,6 @@ internal class ControllerProfiles(
                 gravity = Gravity.CENTER_VERTICAL
                 addView(name)
                 addView(details)
-                addView(drawer)
                 addView(context.actionRow(
                     orientationButton,
                     context.builderButton("More", icon = R.drawable.ic_controller_more) { more() },
@@ -57,9 +55,10 @@ internal class ControllerProfiles(
                 addView(context.actionRow(
                     edit,
                     context.builderButton("Play", highlight = true, icon = R.drawable.ic_controller_play) {
-                        onPlay(selected(), playOrientation)
+                        onPlay(selected())
                     },
                 ))
+                addView(drawer)
             })
         }
         val body = object : LinearLayout(context) {
@@ -85,7 +84,7 @@ internal class ControllerProfiles(
                 }
                 drawer.boundHeight((h * if (wide) .44f else .26f).toInt())
                 if (!wide) {
-                    selectionStack.height = minOf((h * .64f).toInt(), context.px(176) + drawer.contentHeight)
+                    selectionStack.height = minOf((h * .64f).toInt(), context.px(236) + drawer.contentHeight)
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
@@ -99,21 +98,20 @@ internal class ControllerProfiles(
 
     fun selectImported(id: String) {
         selectedId = id
-        playOrientation = selected().orientation
         refresh()
     }
 
     private fun refresh() {
         list.removeAllViews()
         val chosen = selected()
+        val lastPlayed = store.active.id.takeIf { store.hasPlayed }
         for ((builtInGroup, group) in store.profiles.groupBy { it.builtIn }) {
             list.addView(context.hint(if (builtInGroup) "Built-in layouts" else "My layouts"))
             for (profile in group) {
-                val marker = if (profile.id == store.active.id && store.hasPlayed) "  ·  Last played" else ""
+                val marker = if (profile.id == lastPlayed) "  ·  Last played" else ""
                 val item = context.builderButton(profile.name + marker, icon = R.drawable.ic_controller_gamepad) {
                     if (selectedId != profile.id) {
                         selectedId = profile.id
-                        playOrientation = profile.orientation
                         refresh()
                     }
                 }
@@ -127,17 +125,17 @@ internal class ControllerProfiles(
         name.text = chosen.name
         refreshOrientation()
         edit.text = if (builtIn) "Edit a copy" else "Edit"
-        orientationButton.text = playOrientation.title
-        orientationButton.visibility = if (chosen.legacyOrientationChoice) View.VISIBLE else View.GONE
     }
 
     fun refreshOrientation() {
         val profile = selected()
-        val orientation = if (profile.legacyOrientationChoice) playOrientation else
-            profile.lockedOrientation ?: context.resources.configuration.layoutOrientation
-        preview.profile = profile.layoutFor(orientation)
-        val orientationLabel = if (profile.legacyOrientationChoice || profile.lockedOrientation != null)
-            orientation.title else "Follows device"
+        preview.profile = profile
+        val policy = profile.orientationPolicy
+        orientationButton.text = policy.shortTitle
+        orientationButton.contentDescription = "Profile orientation · ${policy.shortTitle}"
+        val orientationLabel = if (policy == OrientationPolicy.SYSTEM)
+            context.resources.configuration.layoutOrientation.title + " preview"
+        else policy.locked?.title.orEmpty()
         val supported = listOf(OutputMode.KEYBOARD, OutputMode.GAMEPAD).filter { mode ->
             profile.motionsFor(mode).isNotEmpty() || profile.controls.any { control ->
                 control.style.visible && control.bindings.values.any { it.supports(mode) }
@@ -154,9 +152,16 @@ internal class ControllerProfiles(
     }
 
     private fun chooseOrientation() {
-        context.choose("Play orientation", ProfileOrientation.entries.map { it.title }) { index ->
-            playOrientation = ProfileOrientation.entries[index]
-            refresh()
+        val profile = selected()
+        context.selectionSheet("Profile orientation") { rows, dialog ->
+            for (policy in OrientationPolicy.entries) {
+                val option = context.builderButton(policy.shortTitle) {
+                    dialog.dismiss()
+                    if (context.reportErrors { store.setOrientation(profile.id, policy) }) refreshOrientation()
+                }
+                option.isSelected = profile.orientationPolicy == policy
+                rows.addView(option, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.px(4) })
+            }
         }
     }
 
@@ -212,7 +217,6 @@ internal class ControllerProfiles(
             val copy = copyLayout(profile).duplicate(readName(name.value()))
             store.save(copy)
             selectedId = copy.id
-            playOrientation = copy.orientation
             refresh()
         }
     }
@@ -228,7 +232,6 @@ internal class ControllerProfiles(
 
     private fun copyLayout(profile: ControllerProfile): ControllerProfile {
         val orientation = when {
-            profile.legacyOrientationChoice -> playOrientation
             profile.lockedOrientation != null -> requireNotNull(profile.lockedOrientation)
             profile.builtIn -> context.resources.configuration.layoutOrientation
             else -> profile.orientation
@@ -245,7 +248,6 @@ internal class ControllerProfiles(
                 context.reportErrors {
                     store.delete(profile.id)
                     selectedId = store.active.id
-                    playOrientation = store.active.orientation
                     refresh()
                 }
             }.show()

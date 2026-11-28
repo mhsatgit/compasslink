@@ -6,7 +6,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 test(
-  "clean build removes generated caches and output while retaining tools, dependencies and signing keys",
+  "clean build removes generated output while preserving local IDE settings and runtime files",
   {
     skip: process.platform !== "win32",
   },
@@ -27,32 +27,27 @@ test(
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
-    for (const file of [
-      "scripts/clean.ps1",
-      "scripts/toolchain.ps1",
-      "android/gradle/wrapper/gradle-wrapper.properties",
-    ]) {
-      write(file, fs.readFileSync(path.join(__dirname, "..", file)));
-    }
+    const cleanScript = "scripts/clean.ps1";
+    write(
+      cleanScript,
+      fs.readFileSync(path.join(__dirname, "..", cleanScript)),
+    );
     const generated = [
       "android/.gradle/state",
       "android/.kotlin/state",
+      "android/app/.cxx/state",
       "android/build/report.txt",
       "android/app/build/outputs/apk/debug/app-debug.apk",
       "android/app/build/intermediates/state",
-      ".tools/gradle-cache/caches/9.9.1/kotlin-dsl/state",
-      ".tools/gradle-cache/caches/jars-9/generated.jar",
-      ".tools/gradle-cache/caches/build-cache-1/state",
-      ".tools/gradle-cache/daemon/9.9.1/log",
-      ".tools/gradle-cache/.tmp/state",
     ];
     const retained = [
       "android/app/src/main/source.kt",
-      ".tools/jdk/bin/java.exe",
-      ".tools/android-sdk/platforms/android-37.0/android.jar",
-      ".tools/android-user/debug.keystore",
-      ".tools/gradle-9.9.1/lib/gradle.jar",
-      ".tools/gradle-cache/caches/modules-2/files-2.1/downloaded.jar",
+      "android/.idea/workspace.xml",
+      "android/local.properties",
+      ".tools/gamepad/HIDMaestro.Core.dll",
+      ".tools/windows-input/InputEngine.dll",
+      "profiles/controller-profiles.json",
+      "apk/CompassLink3D.apk",
     ];
     for (const file of [...generated, ...retained]) write(file);
     const result = spawnSync(
@@ -62,7 +57,7 @@ test(
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        path.join(root, "scripts/clean.ps1"),
+        path.join(root, cleanScript),
         "-BuildCaches",
       ],
       { cwd: root, encoding: "utf8", windowsHide: true },
