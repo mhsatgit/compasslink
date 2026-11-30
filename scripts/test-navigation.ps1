@@ -1,4 +1,4 @@
-param([string]$Serial)
+param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/toolchain.ps1"
@@ -35,6 +35,73 @@ function Tap([string]$Label) {
 function Back {
     & $adb @device shell input keyevent 4
     Start-Sleep -Milliseconds 450
+}
+
+if ($Gyroscope) {
+    # Start on Connect in portrait. This draft is discarded at the end.
+    $dot = [char]0xB7
+    [void](Find-Action 'Check link')
+    Tap 'Controllers'
+    Tap 'New profile'
+    Tap 'Create'
+    Tap 'Add control'
+    Tap 'Gyroscope'
+    Tap 'Open editor tools'
+    Tap 'Input bindings'
+    Tap 'Axis mappings'
+    Tap "Pitch $dot 0 mappings"
+    Tap 'Positive direction'
+    Tap 'Add mapping'
+    Tap 'Mouse movement'
+    Tap 'X'
+    Tap 'Cancel'
+    [void](Find-Action 'Motion output')
+    Back
+    [void](Find-Action 'Unassigned')
+    Tap 'Add mapping'
+    Tap 'Mouse movement'
+    Tap 'X'
+    Tap 'Apply'
+    [void](Find-Action "Mouse movement $dot X $dot +")
+    Back
+    Back
+    [void](Find-Action "Pitch $dot 1 mapping")
+    Back
+    Back
+    Tap 'Undo and redo'
+    Tap 'Undo'
+    Tap 'Input bindings'
+    Tap 'Axis mappings'
+    [void](Find-Action "Pitch $dot 0 mappings")
+    Back
+    Back
+    Tap 'Undo and redo'
+    Tap 'Redo'
+    Tap 'Input bindings'
+    Tap 'Axis mappings'
+    [void](Find-Action "Pitch $dot 1 mapping")
+    Back
+    Back
+    if ($VerifyPreview) {
+        Tap 'Input bindings'
+        Tap 'Calibration and live preview'
+        Tap 'Set neutral'
+        $preview = Read-Screen
+        if (!($preview | Where-Object { $_.text -like '*Neutral set*' })) {
+            throw 'The rotation sensor preview did not report a calibrated neutral pose.'
+        }
+        Tap 'Cancel'
+        Back
+        Write-Output 'Passed physical rotation-vector preview and neutral calibration.'
+    }
+    Tap 'Resume editing'
+    Back
+    Tap 'Discard'
+    [void](Find-Action 'New profile')
+    Back
+    [void](Find-Action 'Check link')
+    Write-Output 'Passed gyroscope add, nested axis navigation, Cancel, Apply, undo, redo and draft discard.'
+    return
 }
 
 # Start on Connect with the phone unlocked. Only the new, unsaved draft is discarded.

@@ -61,6 +61,10 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
         private set
     var absolute: MotionSensor? = null
         private set
+    var universalOrientation: MotionSensor? = null
+        private set
+    private var gameReference = 0L
+    val universalReference get() = if (universalOrientation == MotionSensor.GAME) gameReference else 0L
     var active = false
         private set
 
@@ -69,20 +73,22 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
     fun label(kind: MotionSensor?) = kind?.let { readings[it.ordinal].sensor?.name }
     fun timestamp(kind: MotionSensor?) = kind?.let { readings[it.ordinal].timestamp } ?: 0L
 
-    fun configure(streaming: Boolean, advanced: Boolean, legacyTilt: Boolean) {
-        val orientationNeeded = streaming || advanced || legacyTilt
+    fun configure(streaming: Boolean, advanced: Boolean, legacyTilt: Boolean,
+        universalTilt: Boolean = false, universalRate: Boolean = false) {
+        val orientationNeeded = streaming || advanced || legacyTilt || universalTilt
         val preferGame = advanced
         val gameFirst = orientationSensor(available(MotionSensor.GAME), available(MotionSensor.ROTATION), preferGame) == MotionSensor.GAME
         register(MotionSensor.GAME, orientationNeeded && gameFirst)
         val needRotation = orientationNeeded && ((!gameFirst || !registered(MotionSensor.GAME)) ||
-            (streaming && available(MotionSensor.ROTATION)))
+            ((streaming || universalTilt) && available(MotionSensor.ROTATION)))
         register(MotionSensor.ROTATION, needRotation)
         if (orientationNeeded && !registered(MotionSensor.ROTATION) && !registered(MotionSensor.GAME)) {
             register(MotionSensor.GAME, true)
         }
         gameplay = orientationSensor(registered(MotionSensor.GAME), registered(MotionSensor.ROTATION), preferGame)
         absolute = orientationSensor(registered(MotionSensor.GAME), registered(MotionSensor.ROTATION), false)
-        register(MotionSensor.GYRO, advanced)
+        universalOrientation = absolute.takeIf { universalTilt }
+        register(MotionSensor.GYRO, advanced || universalRate)
         register(MotionSensor.ACCEL, advanced)
         active = readings.any { it.registered }
     }
@@ -93,7 +99,10 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
         val reading = readings[kind.ordinal]
         val sensor = reading.sensor ?: return
         if (wanted == reading.registered) return
-        if (wanted) reading.registered = manager.registerListener(this, sensor, if (kind == MotionSensor.GYRO) 10_000 else 20_000)
+        if (wanted) {
+            reading.registered = manager.registerListener(this, sensor, if (kind == MotionSensor.GYRO) 10_000 else 20_000)
+            if (reading.registered && kind == MotionSensor.GAME) gameReference++
+        }
         else {
             manager.unregisterListener(this, sensor)
             reading.registered = false

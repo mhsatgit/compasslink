@@ -133,7 +133,9 @@ internal sealed class VirtualKeyboard : IDisposable
         Console.WriteLine("Windows verified " + label + ".");
     }
 
-    private static string[] EnumeratedDevices()
+    private static string[] EnumeratedDevices() => EnumeratedDevices(KeyboardDevice, HardwareId);
+
+    internal static string[] EnumeratedDevices(uint kind, string hardwareId)
     {
         uint count = 0;
         uint size = (uint)Marshal.SizeOf<RawDevice>();
@@ -143,14 +145,14 @@ internal sealed class VirtualKeyboard : IDisposable
         uint actual = GetRawInputDeviceList(list, ref count, size);
         if (actual == uint.MaxValue) return [];
         var names = new List<string>();
-        foreach (RawDevice device in list.Take((int)actual).Where(device => device.Kind == KeyboardDevice))
+        foreach (RawDevice device in list.Take((int)actual).Where(device => device.Kind == kind))
         {
             uint characters = 0;
             if (GetRawInputDeviceInfo(device.Handle, DeviceName, null, ref characters) == uint.MaxValue || characters == 0)
                 continue;
             var name = new StringBuilder((int)characters);
             if (GetRawInputDeviceInfo(device.Handle, DeviceName, name, ref characters) != uint.MaxValue &&
-                name.ToString().Contains(HardwareId, StringComparison.OrdinalIgnoreCase))
+                name.ToString().Contains(hardwareId, StringComparison.OrdinalIgnoreCase))
                 names.Add(name.ToString());
         }
         return names.ToArray();

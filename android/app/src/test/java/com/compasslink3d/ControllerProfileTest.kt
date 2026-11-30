@@ -196,7 +196,10 @@ class ControllerProfileTest {
         )
         assertEquals(profile, codec.decode(codec.encode(profile).toString().toByteArray()))
         assertNotEquals(profile.id, profile.duplicate("My copy").id)
-        assertEquals(3, codec.encode(profile).getInt("schemaVersion"))
+        assertEquals(6, codec.encode(profile).getInt("schemaVersion"))
+        val legacyTypes = profile.copy(controls = controls.filterNot { it.type == ControlType.GYROSCOPE })
+        assertEquals(3, codec.encode(legacyTypes).getInt("schemaVersion"))
+        assertEquals(legacyTypes, codec.decode(codec.encode(legacyTypes)))
         assertEquals(setOf("W", "A", "S", "D", "SPACE", "ESCAPE"), DEFAULT_PROFILE.controls
             .map { it.bindings.getValue(Slot.PRESS).target }.toSet())
     }

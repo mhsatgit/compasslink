@@ -147,7 +147,18 @@ internal class UsbSensorTransport(
                 }
                 if (touchWritten) writer.flush()
                 if (now >= nextContinuous && link.digital.isEmpty()) {
-                    for (update in link.continuous.drain()) writer.sendLine(link.protocol.input(update, pending.revision))
+                    val updates = link.continuous.drain()
+                    var written = false
+                    for (update in updates) {
+                        if (pending.request !== requested.get()) break
+                        if (update is ControllerInput.Gyroscope && link.digital.any {
+                            it == ControllerInput.Neutral || it is ControllerInput.Gyroscope && it.control == update.control
+                        }) continue
+                        if (update is ControllerInput.Gyroscope && !freshMotion(update.timestampNs, SystemClock.elapsedRealtimeNanos())) continue
+                        writer.sendLine(link.protocol.input(update, pending.revision), flushNow = false)
+                        written = true
+                    }
+                    if (written) writer.flush()
                     nextContinuous = now + 25
                 }
                 if (link.touch.hasPending) continue
@@ -268,6 +279,9 @@ internal class UsbSensorTransport(
         val release = if (event is ControllerInput.Axis &&
             event.value.x == 0.0 && event.value.y == 0.0) {
             link.continuous.discardAxis(event.control)
+            true
+        } else if (event is ControllerInput.Gyroscope && event.timestampNs == 0L) {
+            link.continuous.discardGyroscope(event.control)
             true
         } else false
         when {

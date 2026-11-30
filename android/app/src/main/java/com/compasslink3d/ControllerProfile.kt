@@ -6,6 +6,7 @@ import java.util.UUID
 
 internal const val MAX_CONTROLS = 32
 internal const val MAX_PROFILE_BYTES = 65536
+private const val MAX_GYRO_DESCRIPTOR_BYTES = 32400 // Reserve space in the receiver's 32 KiB profile frame for the protocol envelope.
 internal const val DEFAULT_PROFILE_ID = "default"
 internal const val MAX_LABEL = 48
 internal val MODIFIERS = listOf("SHIFT", "CTRL", "ALT")
@@ -37,6 +38,7 @@ internal enum class ControlType(val title: String, val slots: List<Slot>) {
     TOUCHPAD("Touchpad", listOf(Slot.POINTER, Slot.TAP, Slot.AXIS)),
     TOUCH_LOOK("Full-screen touch-look", listOf(Slot.POINTER)),
     TILT("Tilt", listOf(Slot.LEFT, Slot.RIGHT)),
+    GYROSCOPE("Gyroscope", emptyList()),
     PROFILE_SWITCH("Switch profile", emptyList()),
     ;
 
@@ -132,9 +134,13 @@ internal data class LayoutControl(
     val style: ControlStyle,
     val bindings: Map<Slot, Binding>,
     val settings: ControlSettings = ControlSettings(),
+    val gyroscope: GyroscopeSettings? = null,
 ) {
     val round: Boolean get() = type == ControlType.JOYSTICK || style.shape == ControlShape.CIRCLE
     val displayName: String get() = label.ifBlank { type.title }
+    val visibleInPlay: Boolean get() = gyroscope?.let {
+        if (it.activation == GyroEnable.ALWAYS) it.showIndicator else true
+    } ?: style.visible
 
     // The layout-only background layer uses the existing pointer-only touchpad wire mapping.
     fun mapping(mode: OutputMode) = JSONObject().put("id", id)
@@ -158,6 +164,11 @@ internal data class ControllerProfile(
     val motion: MotionSettings? = null,
     val hybrid: HybridSettings? = null,
 ) {
+    val hasGyroscopes get() = controls.any { it.gyroscope != null }
+
+    fun gyroscopeOutputModes(): Set<OutputMode> = controls.flatMap { it.gyroscope?.routes.orEmpty() }
+        .map { if (it.output.gamepad) OutputMode.GAMEPAD else OutputMode.KEYBOARD }.toSet()
+
     fun withoutControl(id: String): ControllerProfile = copy(
         controls = controls.filterNot { it.id == id },
         hybrid = hybrid?.let { settings ->
@@ -172,7 +183,7 @@ internal data class ControllerProfile(
                 motionsFor(OutputMode.GAMEPAD).isNotEmpty())
 
     fun descriptor(mode: OutputMode = OutputMode.KEYBOARD) = JSONObject().put("id", id).put("name", name)
-        .put("controls", JSONArray(controls.filter { it.style.visible }.map { it.mapping(mode) }))
+        .put("controls", JSONArray(controls.filter { it.style.visible && it.gyroscope == null }.map { it.mapping(mode) }))
         .apply { motionFor(mode)?.let { put("motion", it.descriptor(motionId())) } }
 
     fun motionFor(mode: OutputMode) = motion?.takeIf { it.enabled && it.mapping.mode == mode }
@@ -181,7 +192,7 @@ internal data class ControllerProfile(
         .filter { it.enabled && (mode == OutputMode.HYBRID || it.mapping.mode == mode) }
 
     fun hybridDescriptor(mode: OutputMode, layoutOrientation: ProfileOrientation = orientation): JSONObject {
-        val visible = controls.filter { it.style.visible }
+        val visible = controls.filter { it.style.visible && it.gyroscope == null }
         val motions = motionsFor(mode)
         val gyro = motions.firstOrNull { it.source == MotionSource.GYROSCOPE }
         val source = hybrid?.gyroControl
@@ -197,6 +208,11 @@ internal data class ControllerProfile(
                 .put("behavior", gyro.gyroEnable.name).apply {
                     source?.let { put("control", it.control).put("slot", it.slot.wire) }
                 })
+            .apply {
+                if (hasGyroscopes) put("gyroscopes", JSONArray(controls.mapNotNull { control ->
+                    control.gyroscope?.descriptor(control)
+                }))
+            }
     }
 
     fun motionId(index: Int = 0): String {
@@ -218,7 +234,7 @@ internal fun newControl(type: ControlType): LayoutControl {
         ControlType.TOUCH_LOOK -> mapOf(Slot.POINTER to Binding(BindingType.POINTER))
         ControlType.TILT -> TILT_KEY_BINDINGS
         ControlType.SLIDER -> mapOf(Slot.WHEEL to Binding(BindingType.WHEEL))
-        ControlType.PROFILE_SWITCH -> emptyMap()
+        ControlType.PROFILE_SWITCH, ControlType.GYROSCOPE -> emptyMap()
         else -> mapOf(Slot.PRESS to Binding(BindingType.KEYBOARD, "SPACE"))
     }
     val geometry = when (type) {
@@ -231,7 +247,8 @@ internal fun newControl(type: ControlType): LayoutControl {
     }
     val style = if (type == ControlType.JOYSTICK) ControlStyle(shape = ControlShape.CIRCLE) else ControlStyle()
     val settings = if (type == ControlType.TOUCH_LOOK) ControlSettings(sensitivity = .5, tapToClick = false) else ControlSettings()
-    return LayoutControl(UUID.randomUUID().toString(), type, type.title, geometry, style, keys, settings)
+    return LayoutControl(UUID.randomUUID().toString(), type, type.title, geometry, style, keys, settings,
+        if (type == ControlType.GYROSCOPE) GyroscopeSettings() else null)
 }
 
 internal val DEFAULT_PROFILE = ControllerProfile(
@@ -253,7 +270,7 @@ private fun presetButton(id: String, label: String, key: String, x: Double, y: D
 
 internal class ProfileCodec(private val keys: Set<String>) {
     fun encode(profile: ControllerProfile): JSONObject = JSONObject()
-        .put("schemaVersion", if (profile.hybrid != null) 5 else if (profile.motion == null) 3 else 4)
+        .put("schemaVersion", if (profile.hasGyroscopes) 6 else if (profile.hybrid != null) 5 else if (profile.motion == null) 3 else 4)
         .put("profileId", profile.id).put("name", profile.name)
         .put("createdAt", profile.createdAt).put("modifiedAt", profile.modifiedAt)
         .put("orientation", profile.orientation.name.lowercase())
@@ -274,6 +291,7 @@ internal class ProfileCodec(private val keys: Set<String>) {
                     .put("sensitivity", options.sensitivity).put("invertX", options.invertX).put("invertY", options.invertY)
                     .put("tapToClick", options.tapToClick))
                 .put("bindings", control.bindingsJson())
+                .apply { control.gyroscope?.let { put("gyroscope", it.encode()) } }
         }))
         .apply {
             profile.motion?.let { put("motion", it.encode()) }
@@ -287,15 +305,17 @@ internal class ProfileCodec(private val keys: Set<String>) {
 
     fun decode(data: JSONObject): ControllerProfile {
         val schema = data.get("schemaVersion")
-        require(schema in listOf(2, 3, 4, 5)) { "Unsupported profile schema" }
-        require(schema == 4 || schema == 5 || !data.has("motion")) { "Motion settings require profile schema 4" }
-        require((schema == 5) == data.has("hybrid") && (schema != 4 || data.has("motion"))) { "Invalid profile settings for this schema" }
+        require(schema in listOf(2, 3, 4, 5, 6)) { "Unsupported profile schema" }
+        require(schema in listOf(4, 5, 6) || !data.has("motion")) { "Motion settings require profile schema 4 or later" }
+        require(schema == 6 || (schema == 5) == data.has("hybrid") && (schema != 4 || data.has("motion"))) { "Invalid profile settings for this schema" }
         val items = data.getJSONArray("controls")
         require(items.length() <= MAX_CONTROLS) { "A profile can contain up to $MAX_CONTROLS controls" }
-        val controls = List(items.length()) { decodeControl(items.getJSONObject(it), schema == 2) }
+        val controls = List(items.length()) { decodeControl(items.getJSONObject(it), schema == 2, schema == 6) }
+        require((schema == 6) == controls.any { it.gyroscope != null }) { "Universal gyroscope settings require schema 6" }
+        require(controls.count { it.gyroscope != null } <= MAX_GYRO_CONTROLS) { "Use up to $MAX_GYRO_CONTROLS gyroscope controls" }
         require(controls.map { it.id }.toSet().size == controls.size) { "Duplicate control IDs" }
         val touchLook = controls.filter { it.type == ControlType.TOUCH_LOOK }
-        require(touchLook.size <= 1 && (touchLook.isEmpty() || schema == 5)) { "Use one full-screen touch-look layer in a schema 5 profile" }
+        require(touchLook.size <= 1 && (touchLook.isEmpty() || schema == 5 || schema == 6 && data.has("hybrid"))) { "Use one full-screen touch-look layer" }
         require(touchLook.all { it.bindings == mapOf(Slot.POINTER to Binding(BindingType.POINTER)) && !it.settings.tapToClick }) {
             "Full-screen touch-look supports movement only"
         }
@@ -310,12 +330,20 @@ internal class ProfileCodec(private val keys: Set<String>) {
         return ControllerProfile(
             data.id("profileId"), data.label("name", allowEmpty = false), createdAt, modifiedAt,
             orientation, controls, if (data.has("motion")) MotionSettings.decode(data.getJSONObject("motion"), keys) else null,
-            if (schema == 5) HybridSettings.decode(data.getJSONObject("hybrid"), keys) else null,
-        ).also(ControllerProfile::validateHybrid)
+            if (data.has("hybrid")) HybridSettings.decode(data.getJSONObject("hybrid"), keys) else null,
+        ).also {
+            it.validateHybrid()
+            if (it.hasGyroscopes) {
+                val descriptorBytes = it.hybridDescriptor(OutputMode.HYBRID).toString().toByteArray(Charsets.UTF_8).size
+                require(descriptorBytes <= MAX_GYRO_DESCRIPTOR_BYTES) { "Too many bindings to synchronize this controller" }
+            }
+        }
     }
 
-    private fun decodeControl(data: JSONObject, legacy: Boolean): LayoutControl {
+    private fun decodeControl(data: JSONObject, legacy: Boolean, universal: Boolean): LayoutControl {
         val type = ControlType.valueOf(data.get("type") as? String ?: "")
+        val gyro = type == ControlType.GYROSCOPE
+        require(gyro == data.has("gyroscope") && (!gyro || universal)) { "Invalid gyroscope control" }
         require(!legacy || type != ControlType.TILT) { "Tilt requires profile schema 3" }
         val id = data.id("id")
         val geometry = data.getJSONObject("geometry")
@@ -351,7 +379,7 @@ internal class ProfileCodec(private val keys: Set<String>) {
             min, max, rangeStart, rangeEnd, settings.flag("vertical"),
             settings.number("sensitivity", if (type == ControlType.TOUCH_LOOK || type == ControlType.TOUCHPAD) .05 else .1, 8.0), settings.flag("invertX"),
             settings.flag("invertY"), settings.flag("tapToClick"),
-        ))
+        ), if (gyro) GyroscopeSettings.decode(data.getJSONObject("gyroscope"), keys) else null)
     }
 
     private fun decodeBinding(data: JSONObject, slot: Slot, axisTargets: List<String>): Binding {

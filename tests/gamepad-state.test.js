@@ -122,3 +122,32 @@ test("invalid input and conflicting owner assignments leave the previous report 
   assert.equal(state.setButton("owner", "A", 1), false);
   assert.deepEqual(state.snapshot(), original);
 });
+
+test("universal motion clamps individual Xbox components and falls back deterministically", () => {
+  const state = new GamepadState();
+  state.setMotionAxes(
+    "z-gyro",
+    new Map([
+      ["RIGHT_X", -2],
+      ["RIGHT_Y", 0.5],
+      ["LEFT_TRIGGER", -1],
+    ]),
+  );
+  state.setMotionAxes(
+    "a-gyro",
+    new Map([
+      ["RIGHT_X", 2],
+      ["RIGHT_TRIGGER", 1.5],
+    ]),
+  );
+  assert.deepEqual(state.snapshot().rightStick, { x: 1, y: 0.5 });
+  assert.equal(state.snapshot().leftTrigger, 0);
+  assert.equal(state.snapshot().rightTrigger, 1);
+  assert.equal(state.ownership().motionAxes.RIGHT_X, "a-gyro");
+  state.setMotionAxes("a-gyro", new Map([["RIGHT_X", Infinity]]));
+  assert.equal(state.snapshot().rightStick.x, 1);
+  state.setMotionAxes("a-gyro", new Map());
+  assert.deepEqual(state.snapshot().rightStick, { x: -1, y: 0.5 });
+  state.reset();
+  assert.deepEqual(state.snapshot().rightStick, { x: 0, y: 0 });
+});

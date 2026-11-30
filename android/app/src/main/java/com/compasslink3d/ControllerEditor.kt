@@ -23,6 +23,7 @@ internal class ControllerEditor(
     private val availableProfiles: () -> List<ControllerProfile> = { emptyList() },
     savedProfile: ControllerProfile? = null,
     private val captureGrant: () -> ControllerGrant? = { null },
+    private val gyroPreview: (GyroscopeProcessor?) -> Unit = {},
 ) {
     private val history = EditorHistory(initial)
     private var saved = savedProfile ?: initial.takeUnless { unsaved }
@@ -39,7 +40,13 @@ internal class ControllerEditor(
     private val historyButton = context.iconButton("Undo and redo", R.drawable.ic_controller_history) { showHistory() }
     private val properties = context.iconButton("Control properties", R.drawable.ic_controller_settings) { selectedControl()?.let(::properties) }
     private val bind = context.builderButton("Input bindings", icon = R.drawable.ic_controller_signal) {
-        selectedControl()?.let { if (it.type == ControlType.PROFILE_SWITCH) switchTarget(it) else bindings(it) }
+        selectedControl()?.let {
+            when (it.type) {
+                ControlType.PROFILE_SWITCH -> switchTarget(it)
+                ControlType.GYROSCOPE -> gyroProperties(it)
+                else -> bindings(it)
+            }
+        }
     }
     private val arrange = context.iconButton("Arrange control", R.drawable.ic_controller_layers) { selectedControl()?.let(::arrange) }
     private val rename = context.builderButton("Rename", icon = R.drawable.ic_controller_edit) { selectedControl()?.let(::rename) }
@@ -166,7 +173,7 @@ internal class ControllerEditor(
 
     private fun updateDetail() {
         val selected = selectedControl()
-        val name = selected?.let { "Selected  ·  ${it.displayName}${if (it.style.visible) "" else "  ·  Hidden in Play"}" }
+        val name = selected?.let { "Selected  ·  ${it.displayName}${if (it.visibleInPlay) "" else "  ·  Hidden in Play"}" }
             ?: "Tap a control to select it, or use Add."
         detail.text = name
         properties.isEnabled = selected != null
@@ -259,6 +266,8 @@ internal class ControllerEditor(
     }
 
     private fun append(control: LayoutControl) {
+        if (control.type == ControlType.GYROSCOPE && history.current.controls.count { it.type == control.type } >= MAX_GYRO_CONTROLS)
+            return context.showError("Use up to $MAX_GYRO_CONTROLS gyroscope controls")
         if (history.current.controls.size == MAX_CONTROLS) return
         val placed = canvas.clamp(control)
         selected = placed.id
@@ -267,7 +276,11 @@ internal class ControllerEditor(
 
     private fun add() {
         val types = ControlType.entries.filter { type ->
-            type != ControlType.TOUCH_LOOK || history.current.controls.none { it.type == type }
+            when (type) {
+                ControlType.TOUCH_LOOK -> history.current.controls.none { it.type == type }
+                ControlType.GYROSCOPE -> history.current.controls.count { it.type == type } < MAX_GYRO_CONTROLS
+                else -> true
+            }
         }
         context.controlPicker(types) { type ->
             val control = newControl(type)
@@ -430,6 +443,10 @@ internal class ControllerEditor(
     }
 
     private fun properties(control: LayoutControl) {
+        if (control.type == ControlType.GYROSCOPE) {
+            gyroProperties(control)
+            return
+        }
         if (control.type == ControlType.TOUCH_LOOK) {
             behavior(control)
             return
@@ -445,6 +462,14 @@ internal class ControllerEditor(
                 3 -> behavior(control)
             }
         }
+    }
+
+    private fun gyroProperties(control: LayoutControl) {
+        fun current() = history.current.controls.firstOrNull { it.id == control.id }
+        GyroscopeEditor(context, control.id, keys, { current()?.gyroscope ?: requireNotNull(control.gyroscope) },
+            { settings -> current()?.let { commit(replacing(it.copy(gyroscope = settings))) } },
+            gyroPreview, { current()?.let(::geometry) }, { current()?.let(::appearance) },
+        ).show(control.displayName)
     }
 
     private fun rename(control: LayoutControl) {
@@ -477,7 +502,7 @@ internal class ControllerEditor(
 
     private fun appearance(control: LayoutControl) {
         val form = ControllerForm(context) { properties(control) }
-        if (history.current.hybrid?.originalAppearance != true)
+        if (control.type != ControlType.GYROSCOPE && history.current.hybrid?.originalAppearance != true)
             form.note("Your colours are saved. Turn on Show saved control colours in Profile options to display them.")
         val style = control.style
         val label = form.text("Label", control.label)
@@ -491,11 +516,11 @@ internal class ControllerEditor(
         val pressed = form.color("Pressed color", style.pressed)
         val opacity = form.number("Opacity (15–100%)", style.opacity * 100)
         val radius = form.number("Corner radius (0–0.5)", style.cornerRadius)
-        val visible = form.flag("Visible in Play Mode", style.visible)
+        val visible = if (control.type == ControlType.GYROSCOPE) null else form.flag("Visible in Play Mode", style.visible)
         form.show("Appearance") {
             val title = readLabel(label.value())
             val next = ControlStyle(background.readColor(), border.readColor(), text.readColor(), pressed.readColor(),
-                opacity.readNumber(15.0, 100.0) / 100, shape(), radius.readNumber(0.0, .5), visible.isChecked)
+                opacity.readNumber(15.0, 100.0) / 100, shape(), radius.readNumber(0.0, .5), visible?.isChecked ?: style.visible)
             commit(replacing(canvas.clamp(control.copy(label = title, style = next))))
         }
     }

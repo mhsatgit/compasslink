@@ -41,7 +41,7 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
 
     private fun rebuild() {
         physical = viewport?.let { area ->
-            models.filter { it.type != ControlType.TOUCH_LOOK && (editing || it.style.visible) }
+            models.filter { it.type != ControlType.TOUCH_LOOK && (editing || it.visibleInPlay) }
                 .map { PhysicalControl(it, area.box(it)) }
         }.orEmpty()
         onPhysicalLayout()
@@ -50,6 +50,7 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
 
     protected open fun onPhysicalLayout() = Unit
     protected open fun pressed(id: String, slot: Slot? = null): Boolean = false
+    protected open fun gyroscopeStatus(id: String): GyroscopeStatus? = null
     protected open fun axes(id: String) = LayoutPoint(0.0, 0.0)
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -87,24 +88,26 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
         val halfH = (box.height / 2).toFloat()
         val rect = controlRect.apply { set(-halfW, -halfH, halfW, halfH) }
         val style = control.style
-        val active = pressed(control.id)
-        val alpha = (255 * style.opacity * if (control.style.visible) 1.0 else .33).roundToInt()
+        val gyroStatus = if (control.type == ControlType.GYROSCOPE) gyroscopeStatus(control.id) else null
+        val active = gyroStatus == GyroscopeStatus.ACTIVE || gyroStatus == null && pressed(control.id)
+        val alpha = (255 * style.opacity * if (control.visibleInPlay) 1.0 else .33).roundToInt()
+        val savedColors = originalAppearance || control.type == ControlType.GYROSCOPE
         val radius = item.cornerRadius.toFloat()
         canvas.save()
         canvas.translate(box.center.x.toFloat(), box.center.y.toFloat())
         canvas.rotate(box.rotation.toFloat())
-        paint.color = if (originalAppearance) Color.parseColor(if (active) style.pressed else style.background)
+        paint.color = if (savedColors) Color.parseColor(if (active) style.pressed else style.background)
             else if (active) ACTION_PRESSED else if (control.type == ControlType.TOUCHPAD) PANEL_COLOR else BUTTON_COLOR
         paint.alpha = alpha
         canvas.drawRoundRect(rect, radius, radius, paint)
-        val border = if (originalAppearance) Color.parseColor(style.border) else CANVAS_ACCENT
+        val border = if (savedColors) Color.parseColor(style.border) else CANVAS_ACCENT
         paint.color = border
         paint.alpha = alpha
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(1.5).toFloat()
         canvas.drawRoundRect(rect, radius, radius, paint)
         paint.style = Paint.Style.FILL
-        val labelColor = if (originalAppearance) Color.parseColor(style.text) else CANVAS_TEXT
+        val labelColor = if (savedColors) Color.parseColor(style.text) else CANVAS_TEXT
         val unit = minOf(halfW, halfH)
         val labelSize = minOf(dp(18).toFloat(), unit * .52f)
         when (control.type) {
@@ -159,6 +162,14 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
                     canvas.drawCircle(column * halfW * .31f, row * halfH * .53f, dp(2).toFloat(), paint)
                 }
                 text(canvas, control.label, 0f, 0f, labelSize, labelColor, alpha, halfW * 1.7f)
+            }
+            ControlType.GYROSCOPE -> {
+                text(canvas, control.displayName, 0f, if (gyroStatus == null) 0f else -halfH * .24f,
+                    labelSize * .86f, labelColor, alpha, halfW * 1.72f)
+                gyroStatus?.let {
+                    text(canvas, it.title, 0f, halfH * .32f, labelSize * .64f,
+                        if (active) labelColor else MUTED_TEXT, alpha, halfW * 1.72f)
+                }
             }
             ControlType.BUTTON, ControlType.TILT, ControlType.PROFILE_SWITCH, ControlType.TOUCH_LOOK ->
                 text(canvas, control.label, 0f, 0f, labelSize, labelColor, alpha, halfW * 1.72f)
@@ -222,6 +233,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     ControllerCanvas(context, editing = false) {
     private val haptics = profile.hybrid?.haptics ?: TouchHaptics.OFF
     var onPointerReleased: (String) -> Unit = {}
+    var onGyroscopeStatus: (String) -> GyroscopeStatus = { GyroscopeStatus.UNAVAILABLE }
     private val touch = ControllerTouchEngine(density, send, mode, { feedback(haptics) }, onSwitch) { onPointerReleased(it) }
     private val hasMouseLook = profile.controls.any { it.style.visible && it.bindings[Slot.POINTER]?.supports(mode) == true }
     private var ready = false
@@ -278,7 +290,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
 
     override fun onPhysicalLayout() {
         releaseAll()
-        touch.controls = physical
+        touch.controls = physical.filterNot { it.model.gyroscope?.activation == GyroEnable.ALWAYS }
         physical.forEach { accessibilityId(it.model) }
         if (accessibilityControl(accessibleFocus) == null) accessibleFocus = View.NO_ID
         touch.backgroundLook = models.firstOrNull { it.type == ControlType.TOUCH_LOOK && it.style.visible &&
@@ -290,10 +302,12 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     override fun pressed(id: String, slot: Slot?) =
         touch.active(id, slot) || (slot == null && (touch.touched(id) || touch.tiltEnabled(id)))
     override fun axes(id: String) = touch.value(id)
+    override fun gyroscopeStatus(id: String) = models.firstOrNull { it.id == id }?.gyroscope?.let { onGyroscopeStatus(id) }
 
     private fun hasClickBinding(control: LayoutControl) = when (control.type) {
         ControlType.TILT -> control.bindings.values.any { it.supports(mode) }
         ControlType.PROFILE_SWITCH -> true
+        ControlType.GYROSCOPE -> control.gyroscope?.activation != GyroEnable.ALWAYS
         ControlType.TOUCHPAD -> (mode == OutputMode.HYBRID || control.bindings[Slot.AXIS]?.supports(mode) != true) &&
             control.bindings[Slot.TAP]?.supports(mode) == true
         else -> control.bindings[Slot.PRESS]?.supports(mode) == true
@@ -412,7 +426,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                 val range = control.type == ControlType.TRIGGER || control.type == ControlType.SLIDER
                 val directional = control.type == ControlType.JOYSTICK || control.type == ControlType.DPAD
                 className = if (range) "android.widget.SeekBar" else if (directional) "android.view.View" else "android.widget.Button"
-                contentDescription = control.displayName
+                contentDescription = gyroscopeStatus(control.id)?.let { "${control.displayName}, ${it.title}" } ?: control.displayName
                 isVisibleToUser = isShown
                 isEnabled = acceptsInput
                 isCheckable = control.type == ControlType.TILT

@@ -32,9 +32,13 @@ internal static class KeyboardHost
     {
         var command = new byte[1];
         await Read(pipe, command, stop);
-        if (command[0] != 0) throw new InvalidDataException("Expected a virtual keyboard connection request.");
+        bool desktop = command[0] == 5;
+        if (command[0] != 0 && !desktop) throw new InvalidDataException("Expected a virtual keyboard connection request.");
+        using var mouse = desktop ? VirtualMouse.Create(context) : null;
         using var keyboard = await VirtualKeyboard.Attach(context, stop);
-        await Reply(pipe, "ready", stop);
+        if (mouse != null) await mouse.WaitForDevice(stop);
+        await Reply(pipe, desktop ? "ready-keyboard-mouse" : "ready", stop);
+        var mouseReport = new byte[6];
         while (!stop.IsCancellationRequested)
         {
             await Read(pipe, command, stop);
@@ -50,7 +54,12 @@ internal static class KeyboardHost
                     break;
                 case 4:
                     keyboard.Clear();
+                    mouse?.Clear();
                     await Reply(pipe, "reset", stop);
+                    break;
+                case 6 when mouse != null:
+                    await Read(pipe, mouseReport, stop);
+                    mouse.Submit(mouseReport);
                     break;
                 default:
                     throw new InvalidDataException("Unknown virtual keyboard command.");

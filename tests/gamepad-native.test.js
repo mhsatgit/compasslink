@@ -224,7 +224,7 @@ test(
 );
 
 test(
-  "native HID keyboard and Xbox remain independent and switch neutral on the same XInput slot",
+  "native HID keyboard, mouse and Xbox remain independent and switch neutral on the same XInput slot",
   { skip: !native, timeout: 50000 },
   async (t) => {
     const app = createCompassServer({
@@ -254,6 +254,22 @@ test(
       return stdout.trim() === "True";
     };
     assert.equal(await key(), false, "F9 should be free before testing");
+    const cursor = async () => {
+      const { stdout } = await exec(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Add-Type -AssemblyName System.Windows.Forms; " +
+            "$p = [Windows.Forms.Cursor]::Position; " +
+            "$b = [Windows.Forms.Screen]::FromPoint($p).Bounds; " +
+            "'{0},{1}' -f $p.X, ([Math]::Sign($b.Left + $b.Width / 2 - $p.X))",
+        ],
+        { windowsHide: true, timeout: 3500 },
+      );
+      return stdout.trim().split(",").map(Number);
+    };
     const socket = net.createConnection(sensorPort, "127.0.0.1");
     await once(socket, "connect");
     t.after(() => socket.destroy());
@@ -298,6 +314,12 @@ test(
           type: "BUTTON",
           bindings: { press: { type: "KEYBOARD", key: "F9" } },
         },
+        {
+          id: "look",
+          label: "Full-screen touch-look",
+          type: "TOUCHPAD",
+          bindings: { pointer: { type: "POINTER" } },
+        },
       ],
     };
     assert.equal(
@@ -318,8 +340,12 @@ test(
     send("input", { control: "key", slot: "press", action: "DOWN" });
     await waitFor(key, Boolean);
     const mixed = await desktop();
-    assert.match(mixed.engineMessage, /Virtual USB HID Keyboard/);
+    assert.match(mixed.engineMessage, /Virtual USB HID Keyboard and Mouse/);
     assert.ok(mixed.gamepad.observed.leftX > 20000);
+    const [before, towardCenter] = await cursor();
+    const direction = towardCenter || 1;
+    send("pointer", { control: "look", dx: 64 * direction, dy: 0 });
+    await waitFor(cursor, ([x]) => (x - before) * direction >= 16);
     send("input", { control: "RB", slot: "press", action: "DOWN" });
     await waitFor(
       desktop,

@@ -1,5 +1,6 @@
 package com.compasslink3d
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.Reader
@@ -49,6 +50,10 @@ internal class ControllerProtocol(private val token: String, private val mode: O
         is ControllerInput.TouchPointer -> control("controller.pointer", event.control, revision)
             .put("dx", event.dx).put("dy", event.dy)
         is ControllerInput.Wheel -> control("controller.wheel", event.control, revision).put("ticks", event.ticks.toInt())
+        is ControllerInput.Gyroscope -> control("controller.motion", event.control, revision).apply {
+            if (event.timestampNs == 0L) put("active", false)
+            else put("active", true).put("levels", JSONArray(event.levels)).put("travel", JSONArray(event.travel))
+        }
         ControllerInput.Neutral -> packet("controller.neutral", ++sequence).apply { if (version == 5) put("revision", revision) }
     }.toString()
 
@@ -67,6 +72,7 @@ internal class ContinuousInput {
     private val axes = mutableMapOf<String, LayoutPoint>()
     private val deltas = mutableMapOf<String, LayoutPoint>()
     private val wheels = mutableMapOf<String, Double>()
+    private val gyroscopes = mutableMapOf<String, ControllerInput.Gyroscope>()
 
     @Synchronized
     fun offer(event: ControllerInput) {
@@ -77,6 +83,12 @@ internal class ContinuousInput {
                 deltas[event.control] = LayoutPoint(pending.x.coerceIn(-1024.0, 1024.0), pending.y.coerceIn(-1024.0, 1024.0))
             }
             is ControllerInput.Wheel -> wheels[event.control] = ((wheels[event.control] ?: 0.0) + event.ticks).coerceIn(-24.0, 24.0)
+            is ControllerInput.Gyroscope -> {
+                val previous = gyroscopes[event.control]
+                gyroscopes[event.control] = if (previous == null) event else event.copy(
+                    travel = event.travel.mapIndexed { index, value -> (value + previous.travel[index]).coerceAtMost(.2) },
+                )
+            }
             else -> Unit
         }
     }
@@ -92,7 +104,14 @@ internal class ContinuousInput {
     }
 
     @Synchronized
+    fun discardGyroscope(control: String) {
+        gyroscopes.remove(control)
+    }
+
+    @Synchronized
     fun drain(): List<ControllerInput> = buildList {
+        addAll(gyroscopes.values)
+        gyroscopes.clear()
         for ((control, value) in axes) add(ControllerInput.Axis(control, value))
         axes.clear()
         for (entry in deltas.entries) {
@@ -118,5 +137,6 @@ internal class ContinuousInput {
         axes.clear()
         deltas.clear()
         wheels.clear()
+        gyroscopes.clear()
     }
 }

@@ -79,6 +79,10 @@ class MainActivity : Activity() {
     private val grantStore by lazy { ControllerGrantStore(noBackupFilesDir) }
     private var controllerGrant: ControllerGrant? = null
     private var processors = emptyList<MotionProcessor>()
+    private var gyroscopes = emptyMap<String, GyroscopeProcessor>()
+    private var gyroPreview: GyroscopeProcessor? = null
+    private var universalPanel: GyroscopePlayPanel? = null
+    private var lastUniversalPanelAt = 0L
     private val motion get() = processors.firstOrNull()
     private val gyro get() = processors.firstOrNull { it.settings.source == MotionSource.GYROSCOPE }
     private var motionPanel: MotionPanel? = null
@@ -126,12 +130,7 @@ class MainActivity : Activity() {
         controllerGrant = launchGrant(intent) ?: grantStore.saved
         connectionMode = controllerGrant?.mode ?: intent.getStringExtra("connection_mode")
             ?.takeIf { it == "usb" || it == "wireless" } ?: "unknown"
-        sensors = MotionSensors(getSystemService(SENSOR_SERVICE) as SensorManager) { sample, time ->
-            val now = SystemClock.elapsedRealtimeNanos()
-            val rotation = controllerPad?.display?.rotation
-            if (rotation != null && motionRotation == rotation && motionActive && time >= motionStartsAt && freshMotion(time, now))
-                gyro?.gyro(sample, time, rotation)
-        }
+        sensors = MotionSensors(getSystemService(SENSOR_SERVICE) as SensorManager, ::onGyroSample)
         val available = orientationSensor(sensors.available(MotionSensor.GAME), sensors.available(MotionSensor.ROTATION), false)
         status = TextView(this).apply {
             textSize = 18f
@@ -216,6 +215,12 @@ class MainActivity : Activity() {
     private fun preferredOutput(profile: ControllerProfile): OutputMode {
         val bindings = profile.controls.filter { it.style.visible }.flatMap { it.bindings.values }
         val preferred = profile.motion?.takeIf { it.enabled }?.mapping?.mode
+        val gyroModes = profile.gyroscopeOutputModes()
+        if (gyroModes.isNotEmpty()) {
+            val modes = gyroModes + profile.motionsFor(OutputMode.HYBRID).map { it.mapping.mode } +
+                exclusiveModes.filter { mode -> bindings.any { it.supports(mode) } }
+            return if (profile.hybrid?.hybrid == true || modes.size > 1) OutputMode.HYBRID else modes.single()
+        }
         return when {
             profile.hybrid?.hybrid == true || profile.requiresHybridTouchLook -> OutputMode.HYBRID
             preferred != null -> preferred
@@ -237,22 +242,23 @@ class MainActivity : Activity() {
         processors = profile.motionsFor(outputMode).mapIndexed { index, settings ->
             MotionProcessor(settings, profile.motionId(index), { event -> transport?.sendInput(event) }, { id -> transport?.discardPointer(id) })
         }
+        gyroscopes = profile.controls.mapNotNull { control ->
+            control.gyroscope?.let { control.id to GyroscopeProcessor(control.id, it) { event ->
+                transport?.sendInput(event)
+            } }
+        }.toMap()
         val lock = playLock(profile)
         val layoutOrientation = lock ?: resources.configuration.layoutOrientation
         val pad = ControllerPad(this, profile.layoutFor(layoutOrientation), outputMode, { id ->
             motionHandler.post {
                 playProfile?.takeIf { playing && it.id == profile.id && controllerReady }?.let { quickSwitch(it, id) }
             }
-        }) { event ->
-            val source = profile.hybrid?.gyroControl
-            if (source != null && event is ControllerInput.Digital && event.control == source.control && event.slot == source.slot)
-                gyro?.activate(event.down, SystemClock.elapsedRealtimeNanos())
-            if (event == ControllerInput.Neutral) stopMotion()
-            transport?.sendInput(event)
-            if (event == ControllerInput.Neutral) syncSensorListener()
-        }.apply {
+        }) { event -> onControllerInput(profile.hybrid?.gyroControl, event) }.apply {
             originalAppearance = !profile.builtIn && profile.hybrid?.originalAppearance == true
             onPointerReleased = { id -> transport?.discardPointer(id) }
+            onGyroscopeStatus = { id ->
+                gyroscopes[id]?.status(SystemClock.elapsedRealtimeNanos()) ?: GyroscopeStatus.UNAVAILABLE
+            }
         }
         controllerPad = pad
         val connectionStatus = hint("").apply {
@@ -287,7 +293,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            outputButton.isEnabled = outputMode != OutputMode.HYBRID
+            outputButton.isEnabled = outputMode != OutputMode.HYBRID && profile.gyroscopeOutputModes().isEmpty()
             if (profile.legacyOrientationChoice) {
                 lateinit var orientationButton: Button
                 orientationButton = builderButton(orientation.title, icon = R.drawable.ic_controller_phone) {
@@ -356,6 +362,13 @@ class MainActivity : Activity() {
                     motionPanel = panel
                     addView(panel.view, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
                 }
+                if (gyroscopes.isNotEmpty()) {
+                    val panel = GyroscopePlayPanel(context, profile.controls, gyroscopes, { motionActive }) {
+                        playSurface?.feedback(profile.hybrid?.haptics ?: TouchHaptics.OFF)
+                    }
+                    universalPanel = panel
+                    addView(panel.view, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+                }
                 playStatus = builderButton("", icon = R.drawable.ic_controller_refresh) { replaceTransport() }.apply {
                     gravity = Gravity.CENTER
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -374,6 +387,31 @@ class MainActivity : Activity() {
 
     private fun playLock(profile: ControllerProfile) =
         if (profile.legacyOrientationChoice) playOrientation else profile.lockedOrientation
+
+    private fun onControllerInput(legacyActivation: ControlSlot?, event: ControllerInput) {
+        if (event is ControllerInput.Digital) {
+            val processor = gyroscopes[event.control]
+            if (processor != null) {
+                if (motionActive) processor.press(event.down)
+                return
+            }
+            if (legacyActivation?.control == event.control && legacyActivation.slot == event.slot)
+                gyro?.activate(event.down, SystemClock.elapsedRealtimeNanos())
+        }
+        if (event == ControllerInput.Neutral) stopMotion()
+        transport?.sendInput(event)
+        if (event == ControllerInput.Neutral) syncSensorListener()
+    }
+
+    private fun onGyroSample(sample: MotionVector, time: Long) {
+        if (!foreground || !freshMotion(time, SystemClock.elapsedRealtimeNanos())) return
+        val rotation = controllerPad?.display?.rotation
+        if (rotation != null && motionRotation == rotation && motionActive && time >= motionStartsAt) {
+            gyro?.gyro(sample, time, rotation)
+            for (processor in gyroscopes.values) processor.rate(sample, time, rotation)
+        }
+        gyroPreview?.rate(sample, time, currentDisplayRotation())
+    }
 
     private fun mouseControls(profile: ControllerProfile) = profile.controls.filter {
         it.style.visible && it.bindings[Slot.POINTER]?.supports(outputMode) == true
@@ -420,6 +458,7 @@ class MainActivity : Activity() {
     }
 
     private fun setPlaying(value: Boolean) {
+        universalPanel?.dismissChoices()
         workspace = when {
             value -> Workspace.PLAY
             playProfile != null -> Workspace.PAUSED
@@ -590,7 +629,7 @@ class MainActivity : Activity() {
                     if (unsaved && profiles.find(profile.id) != null) librarySelection = profile.id
                     showProfiles()
                 } else {
-                    if (previous != origin && (origin.hybrid?.hybrid == true || origin.requiresHybridTouchLook ||
+                    if (previous != origin && (origin.hasGyroscopes || origin.hybrid?.hybrid == true || origin.requiresHybridTouchLook ||
                         outputMode == OutputMode.HYBRID || previous?.motion != origin.motion ||
                         origin.controls.none { control -> control.style.visible && control.bindings.values.any { it.supports(outputMode) } })) {
                         outputMode = preferredOutput(origin)
@@ -598,7 +637,7 @@ class MainActivity : Activity() {
                     showControllerScreen(origin, playOrientation, false)
                 }
             }, ::orientController, controllerWindow, unsaved,
-            { profiles.profiles }, profiles.find(profile.id), { controllerGrant })
+            { profiles.profiles }, profiles.find(profile.id), { controllerGrant }, ::setGyroscopePreview)
         editor = screen
         workspace = Workspace.EDIT
         mountController(screen.view, profile.lockedOrientation)
@@ -632,6 +671,9 @@ class MainActivity : Activity() {
         playStatus = null
         playSurface = null
         processors = emptyList()
+        gyroscopes = emptyMap()
+        universalPanel = null
+        setGyroscopePreview(null)
         motionPanel = null
         legacyTilt = false
         editor = null
@@ -907,15 +949,28 @@ class MainActivity : Activity() {
     private fun syncSensorListener(): Boolean {
         val current = foreground && focused
         val controls = current && playing && controllerReady && inputLayoutReady()
-        val advanced = controls && motion != null
-        if (!advanced && motionActive) stopMotion()
-        if (advanced && !motionActive) motionStartsAt = SystemClock.elapsedRealtimeNanos() + 300_000_000L
-        motionActive = advanced
-        sensors.configure(foreground && streaming, advanced, controls && legacyTilt)
+        val active = controls && (motion != null || gyroscopes.isNotEmpty())
+        if (!active && motionActive) stopMotion()
+        if (active && !motionActive) motionStartsAt = SystemClock.elapsedRealtimeNanos() + 300_000_000L
+        motionActive = active
+        val preview = gyroPreview.takeIf { foreground }
+        val sources = if (active) gyroscopes.values else emptyList()
+        sensors.configure(foreground && streaming, controls && motion != null, controls && legacyTilt,
+            preview?.settings?.source == MotionSource.ORIENTATION || sources.any { it.settings.source == MotionSource.ORIENTATION },
+            preview?.settings?.source == MotionSource.GYROSCOPE || sources.any { it.settings.source == MotionSource.GYROSCOPE })
         motionHandler.removeCallbacks(motionTick)
-        if (sensors.active || advanced) motionHandler.post(motionTick)
+        if (foreground && (sensors.active || active || preview != null)) motionHandler.post(motionTick)
         return sensors.absolute != null
     }
+
+    private fun setGyroscopePreview(processor: GyroscopeProcessor?) {
+        gyroPreview?.stop()
+        gyroPreview = processor
+        if (::sensors.isInitialized) syncSensorListener()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayRotation() = controllerPad?.display?.rotation ?: windowManager.defaultDisplay.rotation
 
     private fun inputLayoutReady(): Boolean {
         val lock = playProfile?.let(::playLock)
@@ -930,6 +985,7 @@ class MainActivity : Activity() {
 
     private fun stopMotion() {
         processors.forEach { it.stop() }
+        gyroscopes.values.forEach { it.stop() }
         transport?.freshMotion = emptyList()
         motionActive = false
         legacyAt = 0
@@ -969,7 +1025,7 @@ class MainActivity : Activity() {
         val session = transport
         val activeProcessors = processors.takeIf { motionActive }.orEmpty()
         val processor = activeProcessors.firstOrNull()
-        val rotation = controllerPad?.display?.rotation ?: windowManager.defaultDisplay.rotation
+        val rotation = currentDisplayRotation()
         val previousRotation = motionRotation
         if (previousRotation != null && previousRotation != rotation && controllerReady && playing) {
             controllerPad?.releaseAll()
@@ -978,6 +1034,23 @@ class MainActivity : Activity() {
             return
         }
         motionRotation = rotation
+        val universal = gyroscopes.takeIf { motionActive && now >= motionStartsAt }.orEmpty()
+        val preview = gyroPreview
+        sensors.universalOrientation?.let { source ->
+            val timestamp = sensors.timestamp(source)
+            if (freshMotion(timestamp, now)) sensors.pose(source)?.let { pose ->
+                val reference = sensors.universalReference
+                for (processor in universal.values) processor.orientation(pose, timestamp, rotation, reference)
+                preview?.orientation(pose, timestamp, rotation, reference)
+            }
+        }
+        universal.values.forEach { it.tick(now) }
+        preview?.tick(now, send = false)
+        if (gyroscopes.isNotEmpty() && playing && now - lastUniversalPanelAt >= 100_000_000L) {
+            controllerPad?.invalidate()
+            universalPanel?.update(now)
+            lastUniversalPanelAt = now
+        }
         val selected = sensors.gameplay
         val time = sensors.timestamp(selected)
         val process = activeProcessors.takeIf { now >= motionStartsAt }.orEmpty()
@@ -1013,7 +1086,7 @@ class MainActivity : Activity() {
                 processor?.output ?: LayoutPoint(0.0, 0.0), activeProcessors.joinToString("\n") { it.summary(now) })
             lastPanelTimestamp = now
         }
-        if (sensors.active || motionActive) motionHandler.postDelayed(motionTick, 16L)
+        if (sensors.active || motionActive || gyroPreview != null) motionHandler.postDelayed(motionTick, 16L)
     }
 
     override fun onResume() {
@@ -1059,7 +1132,7 @@ class MainActivity : Activity() {
     private fun navigateBack(): Boolean {
         when (workspace) {
             Workspace.EDIT -> editor?.requestBack()
-            Workspace.PLAY -> setPlaying(false)
+            Workspace.PLAY -> if (universalPanel?.dismissChoices() != true) setPlaying(false)
             Workspace.PAUSED -> showProfiles()
             Workspace.BROWSE -> if (destination != Destination.CONNECT) showConnect() else return false
         }
@@ -1073,6 +1146,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        gyroPreview?.stop()
         receiverGeneration++
         motionHandler.removeCallbacks(sensorUiTick)
         if (playing) setPlaying(false)

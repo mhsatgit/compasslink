@@ -125,13 +125,16 @@ internal fun Context.controlPicker(types: List<ControlType>, selected: (ControlT
         val groups = listOf(
             Triple("Buttons", R.drawable.ic_controller_gamepad, listOf(ControlType.BUTTON, ControlType.DPAD)),
             Triple("Analog", R.drawable.ic_controller_settings, listOf(ControlType.JOYSTICK, ControlType.TRIGGER, ControlType.SLIDER)),
-            Triple("Pointer and motion", R.drawable.ic_controller_phone, listOf(ControlType.TOUCHPAD, ControlType.TOUCH_LOOK, ControlType.TILT)),
+            Triple("Pointer and motion", R.drawable.ic_controller_phone, listOf(ControlType.TOUCHPAD, ControlType.TOUCH_LOOK, ControlType.TILT, ControlType.GYROSCOPE)),
             Triple("Profile actions", R.drawable.ic_controller_layers, listOf(ControlType.PROFILE_SWITCH)))
         for ((name, icon, members) in groups) {
             rows.addView(hint(name))
             for (pair in members.filter { it in types }.chunked(2)) {
                 rows.addView(actionRow(*pair.map { type ->
-                    builderButton(type.title, icon = icon) { dialog.dismiss(); selected(type) }
+                    builderButton(type.title, icon = if (type == ControlType.GYROSCOPE) R.drawable.ic_controller_gyroscope else icon) {
+                        dialog.dismiss()
+                        selected(type)
+                    }
                 }.toTypedArray()))
             }
         }

@@ -178,8 +178,14 @@ function validateProfile(profile, mode = "keyboard", version = 3) {
 }
 
 function hybridProfile(profile, mode, controls) {
-  const { motions, orientationPolicy, haptics, gyroActivation, quickSwitch } =
-    profile;
+  const {
+    motions,
+    orientationPolicy,
+    haptics,
+    gyroActivation,
+    quickSwitch,
+    gyroscopes,
+  } = profile;
   if (
     Object.keys(profile).some(
       (field) =>
@@ -193,6 +199,7 @@ function hybridProfile(profile, mode, controls) {
           "gyroActivation",
           "quickSwitch",
           "motions",
+          "gyroscopes",
         ].includes(field),
     ) ||
     profile.outputMode !== mode ||
@@ -212,6 +219,21 @@ function hybridProfile(profile, mode, controls) {
       return null;
     controls.set(motion.id, motion);
     parsed.push(motion);
+  }
+  const universal = new Map();
+  if (gyroscopes !== undefined) {
+    if (
+      !Array.isArray(gyroscopes) ||
+      gyroscopes.length === 0 ||
+      gyroscopes.length > 8 ||
+      controls.size - parsed.length + gyroscopes.length > 32
+    )
+      return null;
+    for (const item of gyroscopes) {
+      const gyro = parseGyroscope(item, mode);
+      if (!gyro || controls.has(gyro.id) || universal.has(gyro.id)) return null;
+      universal.set(gyro.id, gyro);
+    }
   }
   if (parsed.some(({ source }) => source === "GYROSCOPE")) {
     if (
@@ -272,7 +294,95 @@ function hybridProfile(profile, mode, controls) {
     haptics,
     gyroActivation,
     quickSwitch,
+    gyroscopes: universal,
   };
+}
+
+const gyroAxes = new Set([
+  "LEFT_X",
+  "LEFT_Y",
+  "RIGHT_X",
+  "RIGHT_Y",
+  ...TRIGGERS,
+]);
+
+function parseGyroscope(value, mode) {
+  if (
+    !object(value) ||
+    Object.keys(value).length !== 4 ||
+    typeof value.id !== "string" ||
+    !ID.test(value.id) ||
+    !name(value.label) ||
+    !["ORIENTATION", "GYROSCOPE"].includes(value.source) ||
+    !Array.isArray(value.axes) ||
+    value.axes.length !== 3
+  )
+    return null;
+  const axes = [];
+  for (const axis of value.axes) {
+    if (
+      !object(axis) ||
+      Object.keys(axis).length !== 4 ||
+      !Number.isFinite(axis.engage) ||
+      axis.engage < 0.01 ||
+      axis.engage > 1 ||
+      !Number.isFinite(axis.release) ||
+      axis.release < 0 ||
+      axis.release >= axis.engage
+    )
+      return null;
+    const directions = [];
+    for (const routes of [axis.positive, axis.negative]) {
+      if (!Array.isArray(routes) || routes.length > 4) return null;
+      const bindings = routes.map((route) => parseGyroRoute(route, mode));
+      if (
+        bindings.some((route) => !route) ||
+        new Set(bindings.map((route) => JSON.stringify(route))).size !==
+          bindings.length
+      )
+        return null;
+      directions.push(bindings);
+    }
+    axes.push({ engage: axis.engage, release: axis.release, directions });
+  }
+  return { id: value.id, label: value.label, source: value.source, axes };
+}
+
+function parseGyroRoute(route, mode) {
+  if (
+    !object(route) ||
+    Object.keys(route).length !== 2 ||
+    ![1, -1].includes(route.sign) ||
+    !object(route.binding)
+  )
+    return null;
+  const { binding, sign } = route;
+  const { type, target } = binding;
+  const gamepad = ["GAMEPAD", "GAMEPAD_AXIS"].includes(type);
+  if ((gamepad && mode === "keyboard") || (!gamepad && mode === "gamepad"))
+    return null;
+  const fields = Object.keys(binding).length;
+  let parsed;
+  let reversible = false;
+  if (type === "POINTER" && fields === 2 && ["X", "Y"].includes(target)) {
+    parsed = { type, target };
+    reversible = true;
+  } else if (type === "WHEEL" && fields === 1) {
+    parsed = { type, target: "VERTICAL" };
+    reversible = true;
+  } else if (type === "GAMEPAD_AXIS" && fields === 2 && gyroAxes.has(target)) {
+    parsed = { type, target };
+    reversible = !TRIGGERS.has(target);
+  } else if (type === "GAMEPAD" && fields === 2) {
+    parsed = gamepadBinding(binding, "hold");
+  } else if (
+    (type === "KEYBOARD" && fields === 3 && Array.isArray(binding.modifiers)) ||
+    (type === "MOUSE_BUTTON" && fields === 2)
+  ) {
+    parsed = parseBinding(binding, "hold");
+  }
+  if (!parsed || (!reversible && sign !== 1)) return null;
+  return { binding: parsed, sign };
 }
 
 function outputsFor(binding) {

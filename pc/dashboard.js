@@ -358,12 +358,32 @@ function renderHybrid(controller) {
   );
   field(
     "controller-motion-owners",
-    controller?.motions
-      ?.map(
+    [
+      ...(controller?.motions ?? []).map(
         ({ mapping, source, fresh }) =>
           `${source === "GYROSCOPE" ? "Gyro" : "Orientation"} to ${mapping.toLowerCase()} · ${fresh ? "fresh" : "idle"}`,
-      )
-      .join(" · ") || "Motion idle",
+      ),
+      ...(controller?.gyroscopes ?? []).map(
+        ({ label, source, active, last }) => {
+          const sensor = source === "GYROSCOPE" ? "Rate" : "Orientation";
+          if (!active || !last) return `${label} · ${sensor} · idle`;
+          const axes = ["Pitch", "Yaw", "Roll"].map(
+            (axis, index) =>
+              `${axis} ${(last.levels[index] * 100).toFixed(0)}%`,
+          );
+          const commands = [
+            ...last.digital,
+            ...Object.entries(last.analog).map(
+              ([axis, value]) =>
+                `${axis.replaceAll("_", " ")} ${value.toFixed(2)}`,
+            ),
+            ...(last.dx || last.dy ? [`Mouse ${last.dx}, ${last.dy}`] : []),
+            ...(last.ticks ? [`Wheel ${last.ticks}`] : []),
+          ];
+          return `${label} · ${sensor} · active · ${axes.join(" / ")} · ${commands.join(", ") || "Neutral"}`;
+        },
+      ),
+    ].join(" · ") || "Motion idle",
   );
 }
 

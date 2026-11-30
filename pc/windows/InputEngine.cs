@@ -46,6 +46,10 @@ namespace CompassLink
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private NamedPipeClientStream keyboard;
         private StreamReader keyboardReplies;
+        private bool hidMouse;
+        private bool hidReleasePending;
+        private byte hidButtons;
+        private readonly byte[] mouseReport = new byte[7] { 6, 0, 0, 0, 0, 0, 0 };
         private long deadline;
         private bool faulted;
 
@@ -95,12 +99,14 @@ namespace CompassLink
                     CloseKeyboard();
                 }
             }
-            return faulted ? 1 : 0;
+            // A delivery fault is reported separately. The exit code confirms whether
+            // held input was actually released before the next session can start.
+            return AnyHeld ? 1 : 0;
         }
 
         private void Apply(string line)
         {
-            if (line == "alive")
+            if (line == "alive" || line == "arm")
             {
                 if (deadline != 0 && clock.ElapsedMilliseconds >= deadline)
                 {
@@ -110,6 +116,7 @@ namespace CompassLink
                 if (deadline == 0 && keyboard == null) OpenKeyboard();
                 if (keyboard != null) keyboard.WriteByte(3);
                 deadline = clock.ElapsedMilliseconds + LeaseMs;
+                if (line == "arm") Console.WriteLine("armed");
                 return;
             }
             if (line == "reset" || line == "reset-for-switch")
@@ -144,16 +151,18 @@ namespace CompassLink
             else if (parts.Length == 3 && parts[0] == "move" &&
                 TryDelta(parts[1], 512, out x) && TryDelta(parts[2], 512, out y))
             {
-                if (!SendMouse(Move | MoveNoCoalesce, x, y, 0)) SendFailure();
+                if (hidMouse) SubmitHidMouse(x, y, 0);
+                else if (!SendMouse(Move | MoveNoCoalesce, x, y, 0)) SendFailure();
             }
             else if (parts.Length == 2 && parts[0] == "wheel" && TryDelta(parts[1], 8, out y))
             {
-                if (!SendMouse(Wheel, 0, 0, unchecked((uint)(y * 120)))) SendFailure();
+                if (hidMouse) SubmitHidMouse(0, 0, y);
+                else if (!SendMouse(Wheel, 0, 0, unchecked((uint)(y * 120)))) SendFailure();
             }
             else Fault("Invalid Windows input command");
         }
 
-        private bool AnyHeld { get { return held.Count != 0 || heldMouse.Count != 0; } }
+        private bool AnyHeld { get { return held.Count != 0 || heldMouse.Count != 0 || hidReleasePending; } }
 
         private static bool TryKey(string name, out ushort key)
         {
@@ -186,6 +195,7 @@ namespace CompassLink
             if (keyboard != null)
             {
                 var command = new[] { (byte)(down ? 1 : 2), (byte)key };
+                if (down) hidReleasePending = true;
                 keyboard.Write(command, 0, command.Length);
                 return;
             }
@@ -203,6 +213,19 @@ namespace CompassLink
 
         private void SetMouse(uint button, bool down)
         {
+            if (hidMouse)
+            {
+                byte mask = button == MouseButtons["LEFT"] ? (byte)1 :
+                    button == MouseButtons["RIGHT"] ? (byte)2 : (byte)4;
+                byte next = (byte)(down ? hidButtons | mask : hidButtons & ~mask);
+                if (next != hidButtons)
+                {
+                    hidButtons = next;
+                    if (down) hidReleasePending = true;
+                    SubmitHidMouse(0, 0, 0);
+                }
+                return;
+            }
             if (heldMouse.Contains(button) == down) return;
             if (!SendMouse(down ? button : button << 1, 0, 0, 0))
             {
@@ -211,6 +234,17 @@ namespace CompassLink
             }
             if (down) heldMouse.Add(button);
             else heldMouse.Remove(button);
+        }
+
+        private void SubmitHidMouse(int x, int y, int wheel)
+        {
+            mouseReport[1] = hidButtons;
+            mouseReport[2] = unchecked((byte)x);
+            mouseReport[3] = unchecked((byte)(x >> 8));
+            mouseReport[4] = unchecked((byte)y);
+            mouseReport[5] = unchecked((byte)(y >> 8));
+            mouseReport[6] = unchecked((byte)wheel);
+            keyboard.Write(mouseReport, 0, mouseReport.Length);
         }
 
         private void SendFailure()
@@ -258,6 +292,8 @@ namespace CompassLink
                 {
                     keyboard.WriteByte(4);
                     ExpectKeyboardReply("reset", 3000);
+                    hidReleasePending = false;
+                    hidButtons = 0;
                 }
                 catch (Exception error)
                 {
@@ -274,27 +310,27 @@ namespace CompassLink
 
         private void OpenKeyboard()
         {
-            using (var identity = WindowsIdentity.GetCurrent())
+            if (!ConnectKeyboard())
             {
-                var pipe = new NamedPipeClientStream(".", "CompassLink.Keyboard." + identity.User.Value,
-                    PipeDirection.InOut, PipeOptions.Asynchronous);
-                try { pipe.Connect(250); }
-                catch (TimeoutException)
-                {
-                    pipe.Dispose();
-                    Console.WriteLine("keyboard-sendinput");
-                    return;
-                }
-                catch
-                {
-                    pipe.Dispose();
-                    throw;
-                }
-                keyboard = pipe;
+                Console.WriteLine("keyboard-sendinput");
+                return;
             }
             try
             {
-                keyboardReplies = new StreamReader(keyboard);
+                keyboard.WriteByte(5);
+                string response = ReadKeyboardReply(10000);
+                if (response == "ready-keyboard-mouse")
+                {
+                    hidMouse = true;
+                    Console.WriteLine("keyboard-mouse-hid");
+                    return;
+                }
+                if (response != "error Expected a virtual keyboard connection request.")
+                    throw new IOException(response ?? "The virtual USB input helper disconnected.");
+
+                // The earlier helper supports only the original keyboard connection request.
+                CloseKeyboard();
+                if (!ConnectKeyboard()) throw new IOException("The virtual keyboard helper could not reconnect.");
                 keyboard.WriteByte(0);
                 ExpectKeyboardReply("ready", 8000);
                 Console.WriteLine("keyboard-hid");
@@ -306,12 +342,40 @@ namespace CompassLink
             }
         }
 
+        private bool ConnectKeyboard()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                var pipe = new NamedPipeClientStream(".", "CompassLink.Keyboard." + identity.User.Value,
+                    PipeDirection.InOut, PipeOptions.Asynchronous);
+                try { pipe.Connect(250); }
+                catch (TimeoutException)
+                {
+                    pipe.Dispose();
+                    return false;
+                }
+                catch
+                {
+                    pipe.Dispose();
+                    throw;
+                }
+                keyboard = pipe;
+                keyboardReplies = new StreamReader(keyboard);
+                return true;
+            }
+        }
+
         private void ExpectKeyboardReply(string expected, int timeoutMs)
+        {
+            string line = ReadKeyboardReply(timeoutMs);
+            if (line != expected) throw new IOException(line ?? "The virtual keyboard helper disconnected.");
+        }
+
+        private string ReadKeyboardReply(int timeoutMs)
         {
             var response = keyboardReplies.ReadLineAsync();
             if (!response.Wait(timeoutMs)) throw new TimeoutException("The virtual keyboard helper did not respond.");
-            string line = response.Result;
-            if (line != expected) throw new IOException(line ?? "The virtual keyboard helper disconnected.");
+            return response.Result;
         }
 
         private void CloseKeyboard()
@@ -320,6 +384,8 @@ namespace CompassLink
             if (keyboard != null) keyboard.Dispose();
             keyboardReplies = null;
             keyboard = null;
+            hidMouse = false;
+            hidButtons = 0;
         }
 
         private void ReleaseKeys(List<ushort> keys, bool modifiers)

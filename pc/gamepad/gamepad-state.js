@@ -18,6 +18,13 @@ const DIRECTIONS = Object.freeze({
 });
 const STICKS = new Set(["LEFT_STICK", "RIGHT_STICK"]);
 const TRIGGERS = new Set(["LEFT_TRIGGER", "RIGHT_TRIGGER"]);
+const COMPONENTS = new Map([
+  ["LEFT_STICK", ["LEFT_X", "LEFT_Y"]],
+  ["RIGHT_STICK", ["RIGHT_X", "RIGHT_Y"]],
+  ["LEFT_TRIGGER", ["LEFT_TRIGGER"]],
+  ["RIGHT_TRIGGER", ["RIGHT_TRIGGER"]],
+]);
+const MOTION_AXES = new Set([...COMPONENTS.values()].flat());
 const DIGITAL = new Set([...BUTTONS, ...Object.values(DIRECTIONS)]);
 const validOwner = (owner) =>
   typeof owner === "string" && /^[A-Za-z0-9_:-]{1,64}$/.test(owner);
@@ -26,6 +33,7 @@ const clamp = (value, minimum) => Math.max(minimum, Math.min(value, 1));
 class GamepadState {
   #digital = new Map();
   #analog = new Map();
+  #motion = new Map();
   #restored = null;
 
   setButton(owner, target, down) {
@@ -71,7 +79,41 @@ class GamepadState {
   reset() {
     this.#digital.clear();
     this.#analog.clear();
+    this.#motion.clear();
     this.#restored = null;
+  }
+
+  setMotionAxes(owner, values) {
+    if (
+      !validOwner(owner) ||
+      !(values instanceof Map) ||
+      [...values].some(
+        ([target, value]) =>
+          !MOTION_AXES.has(target) || !Number.isFinite(value),
+      )
+    )
+      return;
+    if (values.size === 0) this.#motion.delete(owner);
+    else this.#motion.set(owner, values);
+  }
+
+  #motionAxis(target) {
+    let winner = null;
+    let output = 0;
+    for (const [owner, values] of this.#motion) {
+      const value = clamp(
+        values.get(target) ?? 0,
+        TRIGGERS.has(target) ? 0 : -1,
+      );
+      if (
+        Math.abs(value) > Math.abs(output) ||
+        (value !== 0 && Math.abs(value) === Math.abs(output) && owner < winner)
+      ) {
+        winner = owner;
+        output = value;
+      }
+    }
+    return { winner, output };
   }
 
   #owner(target) {
@@ -88,6 +130,16 @@ class GamepadState {
         [...STICKS, ...TRIGGERS].map((target) => [target, this.#owner(target)]),
       ),
       restored: this.#restored,
+      ...(this.#motion.size
+        ? {
+            motionAxes: Object.fromEntries(
+              [...MOTION_AXES].map((target) => [
+                target,
+                this.#motionAxis(target).winner,
+              ]),
+            ),
+          }
+        : {}),
     };
   }
 
@@ -95,6 +147,12 @@ class GamepadState {
     const digital = new Set(this.#digital.values());
     const sources = new Map();
     for (const { target, x, y } of this.#analog.values()) {
+      sources.set(target, { x, y });
+    }
+    for (const [target, [horizontal, vertical]] of COMPONENTS) {
+      if (sources.has(target) || this.#motion.size === 0) continue;
+      const x = this.#motionAxis(horizontal).output;
+      const y = vertical ? this.#motionAxis(vertical).output : 0;
       sources.set(target, { x, y });
     }
     return {

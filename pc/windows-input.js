@@ -73,6 +73,7 @@ class WindowsInput extends EventEmitter {
       ? "Starting Windows input engine"
       : "Keyboard output requires Windows";
     this.child = null;
+    this.lastCleanExit = false;
     this.starting = null;
     this.stopping = false;
     this.restartAt = 0;
@@ -115,6 +116,7 @@ class WindowsInput extends EventEmitter {
       detached: true,
     });
     this.child = child;
+    this.lastCleanExit = false;
     let stderr = "";
     let failed = false;
     const timeout = setTimeout(() => {
@@ -147,11 +149,17 @@ class WindowsInput extends EventEmitter {
         fail(line.slice(6));
       } else if (line === "switch-reset") {
         this.emit("switch-reset");
+      } else if (line === "armed") {
+        this.emit("armed");
+      } else if (line === "keyboard-mouse-hid") {
+        this.message =
+          "CompassLink Virtual USB HID Keyboard and Mouse connected";
       } else if (line === "keyboard-hid") {
-        this.message = "CompassLink Virtual USB HID Keyboard connected";
+        this.message =
+          "CompassLink Virtual USB HID Keyboard connected. Restart the Windows helper to enable HID mouse.";
       } else if (line === "keyboard-sendinput") {
         this.message =
-          "Windows software keyboard ready. Run npm run start:gamepad for HID keyboard input.";
+          "Windows software keyboard and mouse ready. Run npm run start:gamepad for USB HID input.";
       }
     });
     child.stdin.on("error", (error) => {
@@ -161,6 +169,7 @@ class WindowsInput extends EventEmitter {
     child.on("close", (code) => {
       clearTimeout(timeout);
       this.child = null;
+      this.lastCleanExit = code === 0;
       fail(
         stderr.trim().split(/\r?\n/)[0] ||
           `Windows input engine exited (${code})`,
@@ -180,27 +189,71 @@ class WindowsInput extends EventEmitter {
   }
 
   release() {
-    const child = this.child;
-    if (!child) return Promise.resolve(false);
     if (this.releasing) return this.releasing;
-    this.releasing = new Promise((resolve) => {
-      const finish = (released) => {
-        clearTimeout(timeout);
-        this.off("switch-reset", confirmed);
-        child.off("close", exited);
-        resolve(released);
-      };
-      const confirmed = () => finish(true);
-      const exited = (code) => finish(code === 0);
-      const timeout = setTimeout(() => finish(false), 3500);
-      this.once("switch-reset", confirmed);
-      // The helper also releases everything on EOF before closing.
-      child.once("close", exited);
-      if (!this.send("reset-for-switch")) child.stdin.end();
-    }).finally(() => {
-      this.releasing = null;
-    });
+    const child = this.child;
+    if (!child) return Promise.resolve(this.lastCleanExit);
+    const confirmRelease = () => {
+      if (this.child !== child) return this.lastCleanExit;
+      return new Promise((resolve) => {
+        const finish = (released) => {
+          clearTimeout(timeout);
+          this.off("switch-reset", confirmed);
+          child.off("close", exited);
+          resolve(released);
+        };
+        const confirmed = () => finish(true);
+        const exited = (code) => finish(code === 0);
+        const timeout = setTimeout(() => {
+          finish(false);
+          // This engine can still send a late reset acknowledgement. Close it
+          // before a retry can mistake that response for a newer reset.
+          this.fail("Windows keyboard and mouse reset timed out");
+        }, 3500);
+        this.once("switch-reset", confirmed);
+        // The helper also releases everything on EOF before closing.
+        child.once("close", exited);
+        if (!this.send("reset-for-switch")) {
+          this.off("switch-reset", confirmed);
+          child.stdin.end();
+        }
+      });
+    };
+    // A reset sent during USB enumeration must start its own deadline once the
+    // device handshake completes.
+    this.releasing = Promise.resolve(this.arming)
+      .then(confirmRelease)
+      .finally(() => {
+        this.releasing = null;
+      });
     return this.releasing;
+  }
+
+  arm() {
+    if (this.arming) return this.arming;
+    const child = this.child;
+    if (!child || !this.ready) return Promise.resolve(false);
+    this.arming = new Promise((resolve) => {
+      const finish = (armed) => {
+        clearTimeout(timeout);
+        this.off("armed", acknowledged);
+        child.off("close", exited);
+        resolve(armed);
+      };
+      const acknowledged = () => finish(true);
+      const exited = () => finish(false);
+      // The USB devices may still be enumerating. The reset deadline applies
+      // only when changing or releasing an already armed profile.
+      const timeout = setTimeout(() => {
+        this.fail("Windows USB input devices did not finish starting");
+        finish(false);
+      }, 11000);
+      this.once("armed", acknowledged);
+      child.once("close", exited);
+      if (!this.send("arm")) finish(false);
+    }).finally(() => {
+      this.arming = null;
+    });
+    return this.arming;
   }
 
   async close() {

@@ -8,6 +8,12 @@ internal sealed interface ControllerInput {
     data class Pointer(val control: String, val delta: LayoutPoint, val timestampNs: Long = 0) : ControllerInput
     data class TouchPointer(val control: String, val dx: Int, val dy: Int, val sampledAt: Long) : ControllerInput
     data class Wheel(val control: String, val ticks: Double) : ControllerInput
+    data class Gyroscope(
+        val control: String,
+        val levels: List<Double> = emptyList(),
+        val travel: List<Double> = emptyList(),
+        val timestampNs: Long = 0,
+    ) : ControllerInput
     data object Neutral : ControllerInput
 }
 
@@ -244,7 +250,7 @@ internal class ControllerTouchEngine(
         val x = (2 * local.x / target.box.width).coerceIn(-1.0, 1.0)
         val y = (2 * local.y / target.box.height).coerceIn(-1.0, 1.0)
         val next = when (control.type) {
-            ControlType.BUTTON, ControlType.PROFILE_SWITCH -> setOf(Slot.PRESS)
+            ControlType.BUTTON, ControlType.PROFILE_SWITCH, ControlType.GYROSCOPE -> setOf(Slot.PRESS)
             ControlType.TILT -> emptySet()
             ControlType.DPAD -> dpadSlots(x, y)
             ControlType.JOYSTICK -> {
@@ -305,11 +311,12 @@ internal class ControllerTouchEngine(
         if (count == 0) owners.remove(key) else owners[key] = count
         val binding = control.bindings[slot]
         val transition = if (down) previous == 0 else count == 0
-        if (transition && binding?.supports(mode) == true) {
+        if (transition && (binding?.supports(mode) == true || control.type == ControlType.GYROSCOPE)) {
             emit(ControllerInput.Digital(control.id, slot, down))
         }
         val analogTrigger = control.type == ControlType.TRIGGER && control.bindings[Slot.AXIS]?.supports(mode) == true
-        return down && transition && (binding?.supports(mode) == true || analogTrigger || control.type == ControlType.PROFILE_SWITCH)
+        return down && transition && (binding?.supports(mode) == true || analogTrigger ||
+            control.type == ControlType.PROFILE_SWITCH || control.type == ControlType.GYROSCOPE)
     }
 
     private fun setAxis(control: LayoutControl, value: LayoutPoint) {

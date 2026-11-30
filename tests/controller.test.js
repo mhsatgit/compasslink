@@ -165,6 +165,268 @@ function hybridProfile() {
   };
 }
 
+function universalProfile() {
+  const profile = hybridProfile();
+  const route = (type, fields, sign = 1) => ({
+    binding: { type, ...fields },
+    sign,
+  });
+  const axis = (positive = [], negative = []) => ({
+    engage: 0.55,
+    release: 0.35,
+    positive,
+    negative,
+  });
+  return {
+    ...profile,
+    motions: [],
+    gyroActivation: null,
+    gyroscopes: [
+      {
+        id: "gyro-one",
+        label: "Flight and aim",
+        source: "ORIENTATION",
+        axes: [
+          axis(
+            [
+              route("KEYBOARD", { key: "W", modifiers: ["CTRL"] }),
+              route("GAMEPAD_AXIS", { target: "LEFT_Y" }),
+            ],
+            [
+              route("KEYBOARD", { key: "S", modifiers: [] }),
+              route("GAMEPAD_AXIS", { target: "LEFT_Y" }, -1),
+            ],
+          ),
+          axis(
+            [route("POINTER", { target: "X" }), route("WHEEL", {})],
+            [
+              route("POINTER", { target: "X" }, -1),
+              route("MOUSE_BUTTON", { button: "LEFT" }),
+            ],
+          ),
+          axis(
+            [
+              route("GAMEPAD_AXIS", { target: "LEFT_X" }),
+              route("GAMEPAD", { target: "DPAD_UP" }),
+            ],
+            [route("GAMEPAD_AXIS", { target: "RIGHT_TRIGGER" })],
+          ),
+        ],
+      },
+      {
+        id: "gyro-two",
+        label: "Secondary aim",
+        source: "GYROSCOPE",
+        axes: [
+          axis([route("GAMEPAD_AXIS", { target: "LEFT_X" }, -1)]),
+          axis([route("POINTER", { target: "X" })]),
+          axis(),
+        ],
+      },
+    ],
+  };
+}
+
+test("changing gyro direction releases the old modifier before pressing a new key and keeps shared keys down", async (t) => {
+  const { phone, state, engine } = await setup(t);
+  const client = await phone(5);
+  await client.request("start", 0, { token, outputMode: "hybrid" });
+  const profile = universalProfile();
+  profile.gyroscopes[0].axes[0].negative.push({
+    binding: { type: "KEYBOARD", key: "W", modifiers: [] },
+    sign: 1,
+  });
+  const { revision } = await client.request("profile", 1, { profile });
+  function send(sequence, pitch) {
+    client.send("motion", sequence, {
+      revision,
+      control: "gyro-one",
+      active: true,
+      levels: [pitch, 0, 0],
+      travel: Array(6).fill(0),
+    });
+  }
+  send(2, 0.8);
+  await waitForState(state, (c) => c.gyroscopes[0].last?.levels[0] === 0.8);
+  send(3, -0.8);
+  await waitForState(state, (c) => c.gyroscopes[0].last?.levels[0] === -0.8);
+  assert.deepEqual(
+    engine.commands.filter((command) => /^(?:down|up) /.test(command)),
+    ["down CTRL", "down W", "up CTRL", "down S"],
+  );
+  client.socket.end();
+});
+
+test("universal gyro descriptor validates independent mappings and supports a standalone unbound control", async (t) => {
+  const { validateProfile } = require("../pc/controller-profile");
+  const profile = universalProfile();
+  assert.equal(validateProfile(profile, "hybrid", 5).gyroscopes.size, 2);
+  for (const corrupt of [
+    (p) => {
+      p.gyroscopes[0].id = p.controls[0].id;
+    },
+    (p) => {
+      p.gyroscopes[0].axes[0].engage = "0.55";
+    },
+    (p) => {
+      p.gyroscopes[0].axes[0].release = Infinity;
+    },
+    (p) => {
+      p.gyroscopes[0].axes[0].release = 0.55;
+    },
+    (p) => {
+      p.gyroscopes[0].axes[0].positive[0].binding.modifiers = ["CTRL", "CTRL"];
+    },
+    (p) => {
+      p.gyroscopes[0].axes[0].negative.push(
+        p.gyroscopes[0].axes[0].negative[0],
+      );
+    },
+    (p) => {
+      p.gyroscopes[0].axes[1].positive[0].binding.target = "Z";
+    },
+    (p) => {
+      p.gyroscopes[0].axes[2].negative[0].sign = -1;
+    },
+    (p) => {
+      p.outputMode = "keyboard";
+    },
+  ]) {
+    const malformed = structuredClone(profile);
+    corrupt(malformed);
+    assert.equal(validateProfile(malformed, malformed.outputMode, 5), null);
+  }
+  const { phone, state } = await setup(t);
+  const client = await phone(5);
+  await client.request("start", 0, { token, outputMode: "hybrid" });
+  const unbound = profile.gyroscopes[1];
+  for (const axis of unbound.axes) axis.positive = axis.negative = [];
+  const reply = await client.request("profile", 1, {
+    profile: {
+      ...profile,
+      outputMode: "keyboard",
+      controls: [],
+      quickSwitch: [],
+      gyroscopes: [unbound],
+    },
+  });
+  assert.equal(reply.type, "controller.profile.ready");
+  client.send("motion", 2, {
+    revision: 1,
+    control: unbound.id,
+    active: true,
+    levels: [0, 0, 0],
+    travel: Array(6).fill(0),
+  });
+  await waitForState(state, (c) => c.gyroscopes[0]?.active);
+  client.socket.end();
+});
+
+test("universal motion mixes keyboard, mouse, wheel and independent Xbox components with touch and gyro ownership", async (t) => {
+  const { phone, state, engine } = await setup(t);
+  const client = await phone(5);
+  await client.request("start", 0, { token, outputMode: "hybrid" });
+  const revision = (
+    await client.request("profile", 1, { profile: universalProfile() })
+  ).revision;
+  let sequence = 1;
+  const send = (type, fields) =>
+    client.send(type, ++sequence, { revision, ...fields });
+  const gyro = (control, levels, travel = Array(6).fill(0)) =>
+    send("motion", { control, active: true, levels, travel });
+  send("input", { control: "key", slot: "press", action: "DOWN" });
+  gyro("gyro-one", [0.8, 0.7, 0.75], [0, 0, 0.08, 0, 0, 0]);
+  gyro("gyro-two", [0.5, 0.7, 0], [0, 0, 0.1, 0, 0, 0]);
+  const sample = await waitForState(
+    state,
+    (c) => c.gyroscopes[1].active && c.gamepad?.commanded?.leftStick.x === 0.75,
+  );
+  assert.equal(sample.controller.gamepad.commanded.leftStick.y, 0.8);
+  assert.equal(sample.controller.gamepad.commanded.dpad.up, true);
+  assert.equal(engine.commands.filter((cmd) => cmd === "down W").length, 1);
+  assert.ok(engine.commands.includes("down CTRL"));
+  assert.ok(engine.commands.includes("move 96 0"));
+  assert.ok(engine.commands.includes("wheel 1"));
+  assert.ok(!engine.commands.includes("move 120 0"));
+
+  send("axis", { control: "touch", x: 0.4, y: -0.5 });
+  await waitForState(state, (c) => c.gamepad.commanded.leftStick.x === 0.4);
+  send("axis", { control: "touch", x: 0, y: 0 });
+  await waitForState(state, (c) => c.gamepad.commanded.leftStick.x === 0.75);
+  gyro("gyro-one", [0.45, 0, -1]);
+  await waitForState(state, (c) => c.gamepad.commanded.rightTrigger === 1);
+  assert.ok(!engine.commands.includes("up CTRL"));
+  gyro("gyro-one", [0.35, -0.7, -0.4], [0, 0, 0, 0.005, 0, 0]);
+  await waitForState(state, (c) => c.gyroscopes[0].last.levels[0] === 0.35);
+  assert.ok(engine.commands.includes("mouse-down LEFT"));
+  assert.ok(engine.commands.includes("up CTRL"));
+  assert.ok(!engine.commands.includes("up W"));
+
+  send("motion", { control: "gyro-one", active: false });
+  await waitForState(
+    state,
+    (c) => !c.gyroscopes[0].active && c.gamepad.commanded.rightTrigger === 0,
+  );
+  assert.ok(engine.commands.includes("mouse-up LEFT"));
+  const remaining = await waitForState(
+    state,
+    (c) => c.gamepad.commanded.leftStick.x === -0.5,
+  );
+  assert.ok(remaining.controller.held.some(({ key }) => key === "W"));
+  send("input", { control: "key", slot: "press", action: "UP" });
+  await waitForState(state, (c) => c.held.length === 0);
+  assert.equal(engine.commands.filter((cmd) => cmd === "up W").length, 1);
+  client.socket.end();
+});
+
+test("universal reports reject malformed and stale revisions, expire independently and clear on reconnect", async (t) => {
+  const { phone, state, engine } = await setup(t, { heartbeatMs: 2500 });
+  const client = await phone(5);
+  await client.request("start", 0, { token, outputMode: "hybrid" });
+  const revision = (
+    await client.request("profile", 1, { profile: universalProfile() })
+  ).revision;
+  const fields = {
+    revision,
+    control: "gyro-one",
+    active: true,
+    levels: [-0.7, 0, 0],
+    travel: Array(6).fill(0),
+  };
+  client.send("motion", 2, { ...fields, levels: [-1.1, 0, 0] });
+  client.send("motion", 3, { ...fields, travel: [0, 0, 0.21, 0, 0, 0] });
+  client.send("motion", 4, { ...fields, revision: 99 });
+  client.send("motion", 5, { ...fields, control: "key" });
+  await client.request("heartbeat", 6, { freshMotion: [] });
+  assert.ok(!engine.commands.includes("down S"));
+  client.send("input", 7, {
+    revision,
+    control: "key",
+    slot: "press",
+    action: "DOWN",
+  });
+  client.send("motion", 8, fields);
+  await waitForState(state, (c) => c.gyroscopes[0].active);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const expired = await waitForState(state, (c) => !c.gyroscopes[0].active);
+  assert.equal(expired.controller.gamepad.commanded.leftStick.y, 0);
+  assert.ok(engine.commands.includes("up S"));
+  assert.ok(!engine.commands.includes("up W"));
+  client.send("motion", 9, fields);
+  await waitForState(state, (c) => c.gyroscopes[0].active);
+  client.socket.destroy();
+  await waitForState(state, (c) => !c.synchronized);
+  assert.equal(engine.commands.at(-1), "reset");
+  const next = await phone(5);
+  await next.request("start", 0, { token, outputMode: "hybrid" });
+  await next.request("profile", 1, { profile: universalProfile() });
+  assert.equal(
+    (await state()).controller.gyroscopes.some(({ active }) => active),
+    false,
+  );
+  next.socket.end();
+});
+
 test("v5 authenticates hybrid input, reports digital owners, and arbitrates concurrent touch and motion", async (t) => {
   const { phone, state, engine } = await setup(t);
   const client = await phone(5);
@@ -545,14 +807,112 @@ test("keyboard and mouse release requires a reset acknowledgement or clean exit"
   const child = new EventEmitter();
   engine.child = child;
   const failed = engine.release();
+  await Promise.resolve();
   child.emit("close", 1);
   assert.equal(await failed, false);
   const confirmed = engine.release();
+  await Promise.resolve();
   engine.emit("switch-reset");
   assert.equal(await confirmed, true);
   const clean = engine.release();
+  await Promise.resolve();
   child.emit("close", 0);
   assert.equal(await clean, true);
+});
+
+test("a reset waits for the current USB handshake and ignores acknowledgements if no reset was sent", async () => {
+  const engine = new WindowsInput();
+  const child = new EventEmitter();
+  child.stdin = { end() {} };
+  engine.child = child;
+  let completeStartup;
+  engine.arming = new Promise((resolve) => {
+    completeStartup = resolve;
+  });
+  const commands = [];
+  engine.send = (command) => {
+    commands.push(command);
+    return true;
+  };
+  const release = engine.release();
+  assert.deepEqual(commands, []);
+  completeStartup(true);
+  await engine.arming;
+  assert.deepEqual(commands, ["reset-for-switch"]);
+  engine.emit("switch-reset");
+  assert.equal(await release, true);
+
+  engine.arming = null;
+  engine.send = () => false;
+  const late = engine.release();
+  await Promise.resolve();
+  engine.emit("switch-reset");
+  child.emit("close", 1);
+  assert.equal(await late, false);
+});
+
+test("a later clean keyboard release lets the next profile recover after an input fault", async (t) => {
+  const engine = new TestEngine();
+  let released = true;
+  engine.release = async () => released;
+  const { phone, state } = await setup(t, { engine });
+  const start = { outputMode: "hybrid", token };
+  const client = await phone(5);
+  await client.request("start", 0, start);
+  await client.request("profile", 1, { profile: hybridProfile() });
+  released = false;
+  engine.message = "Windows could not send input (error 5)";
+  engine.emit("fault");
+  await waitForState(state, (result) => !result.active);
+
+  const legacy = await phone(1);
+  const blocked = await legacy.request("start", 0, { token });
+  assert.equal(blocked.type, "controller.error");
+  assert.match(blocked.message, /release could not be confirmed/);
+  legacy.socket.end();
+
+  const retry = await phone(5);
+  await retry.request("start", 0, start);
+  const unsafe = await retry.request("profile", 1, {
+    profile: hybridProfile(),
+  });
+  assert.equal(unsafe.type, "controller.profile.error");
+  assert.match(unsafe.message, /release could not be confirmed.*error 5/);
+  released = true;
+  const recovered = await retry.request("profile", 2, {
+    profile: hybridProfile(),
+  });
+  assert.equal(recovered.type, "controller.profile.ready");
+  retry.socket.end();
+});
+
+test("an initial hybrid profile waits for USB devices to arm before accepting input", async (t) => {
+  const engine = new TestEngine();
+  let confirm;
+  engine.arm = () =>
+    new Promise((resolve) => {
+      confirm = resolve;
+    });
+  engine.release = async () => {
+    assert.fail("Initial device startup is not a reset");
+  };
+  const { phone, state } = await setup(t, { engine });
+  const client = await phone(5);
+  await client.request("start", 0, { outputMode: "hybrid", token });
+  const profile = client.request("profile", 1, { profile: hybridProfile() });
+  await waitForState(state, (result) => confirm && !result.synchronized);
+  client.send("input", 2, {
+    revision: 1,
+    control: "key",
+    slot: "press",
+    action: "DOWN",
+  });
+  assert.equal((await state()).controller.synchronized, false);
+  confirm(true);
+  assert.equal((await profile).type, "controller.profile.ready");
+  assert.ok(!engine.commands.includes("down W"));
+  engine.release = async () => true;
+  client.socket.end();
 });
 
 const key = (key, ...modifiers) => ({ type: "KEYBOARD", key, modifiers });

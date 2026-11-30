@@ -272,6 +272,7 @@ internal class ControllerForm(private val context: Context, private val onBack: 
     }
 
     fun note(text: String) { fields.addView(context.hint(text)) }
+    fun content(view: View) { fields.addView(view) }
 
     private fun refreshFields() = visibilityRules.forEach { it() }
 

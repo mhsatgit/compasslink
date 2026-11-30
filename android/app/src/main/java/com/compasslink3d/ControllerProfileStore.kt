@@ -23,7 +23,7 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
     init {
         try {
             val data = file.openRead().use { JSONObject(it.readBounded(MAX_PROFILE_BUNDLE_BYTES).toString(Charsets.UTF_8)) }
-            require(data.get("schemaVersion") in listOf(2, 3, 4, 5)) { "Unsupported profile store" }
+            require(data.get("schemaVersion") in listOf(2, 3, 4, 5, 6)) { "Unsupported profile store" }
             val values = data.getJSONArray("profiles")
             require(values.length() <= MAX_CUSTOM_PROFILES)
             val loaded = List(values.length()) { codec.decode(values.getJSONObject(it)) }
@@ -138,7 +138,12 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         check(readable) { "Saved profiles could not be read and have been left on this device" }
         require(next.size <= MAX_CUSTOM_PROFILES) { "Save up to $MAX_CUSTOM_PROFILES custom profiles" }
         validateSwitchTargets(BUILT_IN_PROFILES + next)
-        val version = if (next.any { it.hybrid != null }) 5 else if (next.any { it.motion != null }) 4 else 3
+        val version = when {
+            next.any { it.hasGyroscopes } -> 6
+            next.any { it.hybrid != null } -> 5
+            next.any { it.motion != null } -> 4
+            else -> 3
+        }
         val bytes = JSONObject().put("schemaVersion", version).put("activeId", selected).put("hasPlayed", played)
             .put("profiles", JSONArray(next.map(codec::encode))).toString().toByteArray(Charsets.UTF_8)
         val writer = file.startWrite()

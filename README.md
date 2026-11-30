@@ -43,7 +43,7 @@ Use the **prebuilt APK** to run CompassLink with the Windows dashboard. Use **An
 - **Phone** — Android 8 or later. Orientation and gyro features require the corresponding sensors.
 - **USB** — A USB data cable and USB debugging enabled.
 - **Wireless** — Android 11 or later, Wireless debugging enabled, and both devices on the same Wi-Fi network.
-- **Virtual Xbox output** — The Windows helper and signed USB/IP driver. See [Virtual Gamepad Setup](#virtual-gamepad-setup).
+- **USB HID keyboard, mouse, and virtual Xbox output** — The Windows helper and signed USB/IP driver. See [Virtual Gamepad Setup](#virtual-gamepad-setup).
 
 Download and extract the repository with GitHub’s **Code → Download ZIP** option, or clone it.
 
@@ -112,7 +112,7 @@ Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in
 - Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add** for controls and **Properties** for their bindings, appearance, and behavior. Tap the trash icon at the upper-left corner of a control on the editor canvas to remove it. Use **Undo** to restore a deleted control before leaving the editor.
 - For mouse camera control, add **Pointer and motion → Full-screen touch-look**. Start a drag outside other controls. Use separate buttons for mouse clicks and adjust sensitivity in the editor or play options.
 - On **Controllers**, select a profile and choose **System**, **Portrait**, or **Landscape** beside its preview. The setting applies to that profile during play, and the preview updates immediately. **System** follows the current device orientation. In the editor, use layout settings for optional touch haptics. Add **Switch profile** and select a target to change profiles during play. Switching releases held input and waits for the next profile to synchronize.
-- Configure motion in the editor and tap **Recenter** in Play Mode while holding the phone comfortably. Gyro aim can use a dedicated control or an existing button such as a shoulder button, with hold or toggle behavior.
+- Built-in motion profiles use their existing layout-level motion settings, including **Recenter** and optional shoulder-button activation. Custom layouts can also add individual gyroscopes with their own sensors, activation and bindings.
 - Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The orientation icon in the tools cycles through system rotation, portrait, and landscape. Paused options follow device rotation.
 - Drag the white preview handle down to collapse the preview or up to reopen it. Tapping the handle also works. In landscape, use the navigation menu to switch between labels and icons.
 - In **Input bindings**, choose a slot and select **Capture keyboard or mouse**. Press a supported key or mouse button on an input device connected to the phone, or enter the displayed code in **Capture a controller binding** on the PC dashboard. The dashboard captures one event while its capture button is focused.
@@ -130,21 +130,53 @@ Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in
 | Presentation       | Pointer, click, and previous or next slide                                     |
 | Desktop            | Touchpad, mouse buttons, scrolling, and keyboard shortcuts                     |
 
+### Universal Motion Mapping
+
+1. Open **Controllers**, select or create a custom profile, and tap **Edit**. Open the editor tools, select **Add control**, and choose **Gyroscope** under **Pointer and motion**.
+2. Position the control on the canvas. Select it and open **Control properties** or **Input bindings**. **Position and size** and **Appearance** let you change the geometry, label, colours and transparency. The existing Arrange, trash and edit history actions work with gyroscopes.
+3. Under **Activation behavior**, choose **Hold**, **Toggle** or **Always active**. Always-active controls can hide their status indicator. A gyro is a dedicated control and can be used without a separate input binding on its button.
+4. Under **Input sensor**, choose **Orientation / tilt** for sustained output at a held angle, or **Raw gyroscope** for output proportional to rotation speed. Use orientation for steering and flight controls. Use raw gyro for camera movement that stops when you stop rotating.
+5. Open **Axis mappings** and pick **Pitch**, **Yaw** or **Roll**. Open **Positive direction** or **Negative direction** to add up to four mappings for that direction. Use **Axis tuning** to enable or invert the axis and set travel or rate, sensitivity, dead zone, smoothing, output limit, response curve and digital press/release thresholds.
+6. Open **Calibration and live preview**. For orientation, hold the phone in a comfortable neutral position and tap **Set neutral**. For raw gyro, place the phone on a stable surface and tap **Calibrate bias**. You can enable a three-second countdown. The preview shows the three input values, neutral or bias, dead zones, processed levels and sensor status without sending PC input. Tap **Apply**, save the profile and enter **Play**. Tap **Calibrate motion** during play to update one gyro or all gyros for that session.
+
+Pitch is rotation about the screen’s horizontal axis, yaw about its vertical axis, and roll about the axis through the screen. The signs follow the current screen orientation. Use the live preview to check your direction before assigning an output.
+
+| Output   | Available mappings                                                                           |
+| -------- | -------------------------------------------------------------------------------------------- |
+| Keyboard | Supported keys and Shift, Ctrl or Alt combinations                                           |
+| Mouse    | Horizontal or vertical movement, left/middle/right buttons and vertical scroll               |
+| Xbox     | Individual left and right stick components, left/right triggers, supported buttons and D-pad |
+
+For a stick or mouse axis, map both directions to the same component and choose opposite output signs. Triggers use a positive magnitude, so you can use opposite directions of one rotation for brake and throttle. A profile can contain up to eight gyroscopes and mix output types. The receiver selects the keyboard, mouse and Xbox backends required by the layout. When outputs overlap, digital inputs stay down while any source owns them. Existing stick and trigger sources take priority over gyroscopes. Among gyroscopes, the largest absolute analog command wins per component, with ties resolved by control ID. Mouse and wheel conflicts between gyroscopes use canvas control order while a source commands the same output. Touch-look continues to work alongside mouse motion.
+
+| Example         | Setup                                                                                                                                                                                        |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Aircraft        | Use **Orientation / tilt**. Assign Pitch to left stick Y, Roll to left stick X and Yaw to right stick X, with both directions mapped. Assign a touchscreen slider to a trigger for throttle. |
+| FPS aim         | Use **Raw gyroscope** and **Hold** or **Toggle**. Assign Yaw to mouse X and Pitch to mouse Y. Leave Roll unassigned or disable it. Start with a linear curve and little or no smoothing.     |
+| Racing          | Use **Orientation / tilt**. Assign Roll to left stick X. Optionally map positive and negative Pitch to separate accelerator and brake triggers.                                              |
+| Keyboard flight | Use **Orientation / tilt**. Bind the two directions of Pitch to W/S, Roll to A/D, and Yaw to Q/E. Tune the press threshold above the release threshold.                                      |
+
+Orientation needs an Android rotation-vector sensor. A compatible game rotation vector can also be used, but its reference may reset when the app stops listening. Recenter in Play Mode when **Set neutral** appears. A neutral calibration made with the standard rotation-vector sensor can be saved to the profile. Raw rate needs a physical gyroscope. Raw mouse motion integrates sensor timestamps before rounding to whole pixels. Dead zones, curves, filtering and speed limits affect the relationship between angular travel and mouse movement. Orientation is designed for bounded tilt around a neutral pose. Use raw gyro for repeated full turns.
+
+Universal motion profiles use profile schema 6. The current receiver supports them through the existing authenticated version 5 controller session. Update both the phone app and local receiver for universal motion. Existing stored profiles, profile bundles and layout-level motion mappings still load and play through their original paths.
+
 ### Virtual Gamepad Setup
 
-For virtual Xbox output, use PowerShell 7.6 or later in an administrator terminal for first-time driver verification and installation.
+For games that read input from devices, CompassLink uses a virtual USB keyboard and relative mouse. The same Windows helper also supports Xbox profiles. Some games read mouse movement directly from the device through Windows Raw Input. [Microsoft Raw Input documentation](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/taking-advantage-of-high-dpi-mouse-movement)
+
+For the first setup, use PowerShell 7.6 or later in an administrator terminal to verify and, if needed, install the signed USB/IP driver.
 
 ```powershell
 pwsh -NoProfile -File scripts/test-gamepad.ps1 -Verify -InstallDriver
 ```
 
-With the receiver running, start the helper from a second terminal and approve the Windows prompt. The startup command uses the Windows PowerShell included with Windows.
+For each play session, start the receiver with `npm start`, then run the helper from another terminal and approve the Windows prompt.
 
 ```powershell
 npm run start:gamepad
 ```
 
-Select a profile with Xbox bindings on the phone. Check the dashboard’s **Virtual Gamepad** card or open Windows Game Controllers with `joy.cpl`.
+Connect the phone with the USB or wireless command above, then enter Play Mode. For a keyboard profile with full-screen touch-look, check that the dashboard’s **Windows input engine** says **CompassLink Virtual USB HID Keyboard and Mouse connected**. If the profile was already playing when you started the helper, end its session, then select it and tap **Play** again. For an Xbox profile, check **Virtual Gamepad** on the dashboard or run `joy.cpl`.
 
 ### Connection Command Options
 
@@ -216,6 +248,14 @@ npm run start:gamepad -- -BuildOnly
 
 Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. With builds stopped, `npm run clean` removes temporary build outputs. Close Android Studio before running `npm run clean -- -BuildCaches` to remove the project's Android build outputs and caches.
 
+For a phone-side gyro editor navigation check, open CompassLink to **Connect** in portrait with the phone unlocked. The script uses a temporary unsaved draft and checks Add, nested Back navigation, Cancel, Apply, Undo and Redo. Pass the ADB serial or wireless address with `-Serial`. On a device with a rotation-vector sensor, add `-VerifyPreview` to check live neutral calibration.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -Gyroscope
+```
+
+For a physical motion check, start the receiver and connect the phone using the existing USB or wireless command. Create the FPS configuration above and leave a text editor open on the PC for a temporary Pitch key mapping. Turn the phone slowly and then quickly through the same angle below the configured speed limit. Verify that Hold or Toggle gates motion, that stopping rotation stops the cursor, and that touchscreen look and buttons still respond. In the properties preview, check that moving the phone produces no PC input. Then test the aircraft setup in `joy.cpl` with the virtual gamepad helper running. Check both stick axes, throttle and recenter, and hold a touchscreen button while disabling a gyro that shares the same output. Finally, pause, background, switch profiles, disconnect, and stop the receiver while an output is held. Check that keys, buttons and sticks return to neutral. Repeat the connection and orientation checks in portrait, landscape and system rotation.
+
 For optional native tests with the Windows helper and driver running, use PowerShell.
 
 ```powershell
@@ -228,7 +268,7 @@ node --test tests/gamepad-native.test.js
 - **Phone is missing or unauthorized** — Unlock it, check that the USB cable supports data, and accept the debugging prompt. For wireless, reread the current address from the main debugging screen.
 - **Dashboard is waiting for the phone** — Confirm the receiver is running, rerun the matching connection command, and tap **Check link**.
 - **Virtual gamepad stays inactive** — Verify the driver and helper, then check that an XInput slot is available.
-- **A game ignores keyboard or mouse input** — Keep the game and receiver at the same Windows privilege level. Some games ignore software-injected input. The virtual-device helper also provides USB HID keyboard output.
+- **A game ignores keyboard or mouse input** — Start the Windows helper before Play Mode. Check that the dashboard reports **Virtual USB HID Keyboard and Mouse connected**. Restart an older helper to enable USB mouse output. When using software input, launch the game and receiver normally so they run at the same privilege level.
 - **Motion output is idle** — Check sensor availability, the active mapping, and the gyro enable control. Tap **Recenter** to capture a new neutral pose.
 - **The app behaves like an earlier build** — Deploy again with Android Studio's **Run** button, then reconnect. If you generated an APK for manual installation, use `-Reinstall`.
 

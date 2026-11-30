@@ -1,6 +1,11 @@
 const { timingSafeEqual } = require("node:crypto");
 const { GamepadState, STICKS } = require("./gamepad/gamepad-state");
 const {
+  validGyroscopeReport,
+  gyroscopeOutputs,
+  relativeGyroscopeCommands,
+} = require("./gyroscope");
+const {
   ID,
   validateProfile,
   outputsFor,
@@ -94,6 +99,8 @@ function validPacket(packet) {
       );
     case "controller.wheel":
       return integer(packet.ticks, 8) && packet.ticks !== 0;
+    case "controller.motion":
+      return packet.version === 5 && validGyroscopeReport(packet);
     default:
       return false;
   }
@@ -237,6 +244,7 @@ function createController({
         owners: new Map(),
         motionTimers: new Map(),
         lastMotions: new Map(),
+        gyroscopes: new Map(),
         profile: null,
         revision: 0,
         continuousBudget: { allowance: 64, updatedAt: performance.now() },
@@ -249,9 +257,22 @@ function createController({
       refresh(session);
       reply(socket, session, "controller.ready");
     };
-    if (outputMode === "keyboard" && gamepad?.busy)
-      void gamepad.disconnect().then(activate);
-    else activate();
+    if (outputMode !== "keyboard") {
+      activate();
+      return;
+    }
+    void waitForKeyboardRelease().then(async (released) => {
+      if (epoch !== startEpoch || socket.destroyed || socket.writableEnded)
+        return;
+      if (!released) {
+        reply(socket, session, "controller.error", {
+          message: `Keyboard and mouse release could not be confirmed. ${engine.message}`,
+        });
+        return;
+      }
+      if (gamepad?.busy) await gamepad.disconnect();
+      activate();
+    });
   }
 
   function reset(session) {
@@ -274,6 +295,8 @@ function createController({
   function clearMotion(session) {
     for (const timer of session.motionTimers.values()) clearTimeout(timer);
     session.motionTimers.clear();
+    for (const state of session.gyroscopes.values()) clearTimeout(state.timer);
+    session.gyroscopes.clear();
   }
 
   function backendError(session) {
@@ -336,6 +359,7 @@ function createController({
     if (
       session.version >= 3 &&
       !profile.quickSwitch?.length &&
+      !profile.gyroscopes?.size &&
       !Array.from(profile.controls.values()).some(
         (control) => control.bindings.size,
       )
@@ -373,7 +397,7 @@ function createController({
     if (!session.gamepad) return acknowledge();
     if (!gamepad)
       return reject("Virtual Gamepad is unavailable on this desktop.");
-    keyboardRelease
+    waitForKeyboardRelease()
       .then(async (released) => {
         if (!current()) return;
         if (!released)
@@ -392,6 +416,17 @@ function createController({
       });
   }
 
+  async function waitForKeyboardRelease() {
+    const previous = keyboardRelease;
+    const released = await previous;
+    if (previous !== keyboardRelease) return keyboardRelease;
+    if (released) return true;
+    // A device fault can close the engine after its switch acknowledgement
+    // timed out. Recheck the old engine's actual cleanup result on retry.
+    keyboardRelease = engine.release?.() ?? Promise.resolve(false);
+    return keyboardRelease;
+  }
+
   async function synchronizeHybrid(session, profile, current) {
     // Keep pipes already acquired by this session leased and neutral across revisions.
     const needsKeyboard =
@@ -399,17 +434,26 @@ function createController({
     const needsGamepad =
       profile.mode === "gamepad" || profile.mode === "hybrid";
     if (session.keyboard && engine.release) keyboardRelease = engine.release();
-    if (!(await keyboardRelease))
-      throw new Error("Keyboard neutralization could not be confirmed.");
+    if (!(await waitForKeyboardRelease()))
+      throw new Error(
+        `Keyboard and mouse release could not be confirmed. ${engine.message}`,
+      );
     if (!current()) return;
     if (session.gamepad && gamepad?.ready && gamepad.neutral)
       await gamepad.neutral();
     if (!current()) return;
     if (needsKeyboard && !session.keyboard) {
       engine.start();
-      if (!engine.send("alive")) throw new Error(engine.message);
-      session.keyboard = true;
-      if (engine.release) {
+      if (engine.arm) {
+        const armed = engine.arm();
+        session.keyboard = engine.ready;
+        if (!(await armed)) throw new Error(engine.message);
+        if (!current()) return;
+      } else {
+        if (!engine.send("alive")) throw new Error(engine.message);
+        session.keyboard = true;
+      }
+      if (!engine.arm && engine.release) {
         keyboardRelease = engine.release();
         if (!(await keyboardRelease))
           throw new Error(
@@ -611,6 +655,135 @@ function createController({
     }
   }
 
+  function releaseGyroscope(session, gyro) {
+    const state = session.gyroscopes.get(gyro.id);
+    if (!state) return;
+    clearTimeout(state.timer);
+    session.gyroscopes.delete(gyro.id);
+    session.lastMotions.delete(gyro.id);
+    if (active !== session) return;
+    for (const [slot, binding] of state.held)
+      if (active === session)
+        hold(session, gyro.id, slot, binding, "UP", gyro.label);
+    if (state.analog.size && active === session && session.gamepad) {
+      session.gamepad.setMotionAxes(gyro.id, new Map());
+      reportGamepad(session, true);
+    }
+  }
+
+  function applyGyroscopeDigital(session, gyro, state, digital) {
+    const down = [];
+    const up = [];
+    for (const [slot, { binding, down: pressed }] of digital) {
+      if (state.held.has(slot) !== pressed)
+        (pressed ? down : up).push([slot, binding]);
+    }
+    // Reserve outputs shared by both directions so they stay down. Release
+    // obsolete modifiers before pressing keys from the next direction.
+    const outputIds = (changes) =>
+      changes.flatMap(([, binding]) =>
+        outputsFor(binding).map(({ kind, key }) => `${kind}:${key}`),
+      );
+    const released = new Set(outputIds(up));
+    const shared = new Set(outputIds(down).filter((id) => released.has(id)));
+    for (const id of shared) session.owners.set(id, session.owners.get(id) + 1);
+
+    // Preserve make-before-break for Xbox buttons with overlapping owners.
+    const keyboardPart = (change) => change[1].type !== "GAMEPAD";
+    const gamepadPart = (change) => !keyboardPart(change);
+    for (const [action, changes] of [
+      ["UP", up.filter(keyboardPart)],
+      ["DOWN", down],
+      ["UP", up.filter(gamepadPart)],
+    ]) {
+      for (const [slot, binding] of changes) {
+        hold(session, gyro.id, slot, binding, action, gyro.label);
+        if (active !== session) return;
+        if (action === "DOWN") state.held.set(slot, binding);
+        else state.held.delete(slot);
+      }
+    }
+    for (const id of shared) session.owners.set(id, session.owners.get(id) - 1);
+  }
+
+  function receiveGyroscope(session, packet) {
+    const gyro =
+      packet.revision === session.revision &&
+      session.profile?.gyroscopes?.get(packet.control);
+    if (!gyro) return false;
+    if (!packet.active) {
+      releaseGyroscope(session, gyro);
+      return true;
+    }
+    const now = performance.now();
+    const state = session.gyroscopes.get(gyro.id) ?? {
+      held: new Map(),
+      analog: new Map(),
+      remainders: new Map(),
+      allowance: 4,
+      updatedAt: now,
+    };
+    state.allowance = Math.min(
+      4,
+      state.allowance + (now - state.updatedAt) * 0.065,
+    );
+    state.updatedAt = now;
+    if (state.allowance < 1) return false;
+    state.allowance--;
+    const { digital, analog, deltas, claims } = gyroscopeOutputs(
+      gyro,
+      packet.levels,
+      packet.travel,
+      session.held,
+    );
+    state.claims = claims;
+    session.gyroscopes.set(gyro.id, state);
+    clearTimeout(state.timer);
+    state.timer = setTimeout(
+      () => releaseGyroscope(session, gyro),
+      MOTION_LEASE_MS,
+    );
+    applyGyroscopeDigital(session, gyro, state, digital);
+    if (active !== session) return true;
+    if (
+      session.gamepad &&
+      (analog.size !== state.analog.size ||
+        [...analog].some(
+          ([target, value]) => state.analog.get(target) !== value,
+        ))
+    ) {
+      session.gamepad.setMotionAxes(gyro.id, analog);
+      state.analog = analog;
+      reportGamepad(session, analog.size === 0);
+      if (active !== session) return true;
+    }
+    const priority = [...session.profile.gyroscopes.keys()]
+      .filter((id) => session.gyroscopes.has(id))
+      .map((id) => [id, session.gyroscopes.get(id)]);
+    const { dx, dy, ticks } = relativeGyroscopeCommands(
+      gyro,
+      state,
+      priority,
+      deltas,
+    );
+    if (
+      ((dx || dy) && !engine.send(`move ${dx} ${dy}`)) ||
+      (ticks && !engine.send(`wheel ${ticks}`))
+    ) {
+      finish(engine.message, true);
+      return true;
+    }
+    session.lastMotions.set(gyro.id, {
+      levels: packet.levels,
+      analog: Object.fromEntries(analog),
+      digital: [...state.held.values()].map(describeBinding),
+      dx,
+      dy,
+      ticks,
+    });
+    return true;
+  }
+
   function receive(socket, packet) {
     if (!validPacket(packet)) {
       dropped++;
@@ -677,6 +850,9 @@ function createController({
         return;
       case "controller.profile":
         synchronize(session, packet);
+        return;
+      case "controller.motion":
+        if (!receiveGyroscope(session, packet)) dropped++;
         return;
       case "controller.neutral":
         session.lastAxis = null;
@@ -789,7 +965,7 @@ function createController({
           ? {
               id: profile.id,
               name: profile.name,
-              controls: profile.controls.size,
+              controls: profile.controls.size + (profile.gyroscopes?.size ?? 0),
             }
           : active && legacy
             ? { id: "default", name: "Default Controller", controls: 6 }
@@ -833,6 +1009,16 @@ function createController({
             fresh: active.motionTimers.has(id),
             last: active.lastMotions.get(id) ?? null,
           })) ?? [],
+        gyroscopes: Array.from(
+          profile?.gyroscopes?.values() ?? [],
+          ({ id, label, source }) => ({
+            id,
+            label,
+            source,
+            active: active.gyroscopes.has(id),
+            last: active.lastMotions.get(id) ?? null,
+          }),
+        ),
         lastEvent,
         lastGamepadEvent,
         lastStop,
