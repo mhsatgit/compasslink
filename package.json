@@ -2,7 +2,7 @@
   "name": "compasslink3d",
   "version": "1.0.0",
   "private": true,
-  "description": "Android sensor streaming, motion controls and customizable Windows controllers over ADB",
+  "description": "Android sensor streaming, motion controls and customizable Windows controllers over a secure local network",
   "engines": {
     "node": ">=18"
   },
@@ -14,6 +14,7 @@
     "start:gamepad": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-gamepad.ps1",
     "test": "node --test tests/*.test.js",
     "build:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1",
+    "build:bluetooth": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-bluetooth.ps1",
     "connect": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-phone.ps1",
     "connect:usb": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-phone.ps1 -Mode USB",
     "connect:wireless": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-phone.ps1 -Mode Wireless",
@@ -23,5 +24,11 @@
   },
   "devDependencies": {
     "prettier": "3.6.2"
+  },
+  "dependencies": {
+    "@serenity-kit/opaque": "1.1.0",
+    "multicast-dns": "7.2.5",
+    "node-forge": "1.4.4",
+    "qrcode": "1.5.4"
   }
 }

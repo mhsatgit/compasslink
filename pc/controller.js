@@ -189,7 +189,7 @@ function createController({
   }
 
   function start(socket, packet) {
-    const authorization = readAuthorization();
+    const authorization = readAuthorization(socket);
     const session = { version: packet.version, id: packet.sessionId, socket };
     if (
       typeof authorization?.token !== "string" ||
@@ -217,7 +217,7 @@ function createController({
     const activate = () => {
       if (epoch !== startEpoch || socket.destroyed || socket.writableEnded)
         return;
-      if (readAuthorization()?.token !== authorization.token) {
+      if (readAuthorization(socket)?.token !== authorization.token) {
         reply(socket, session, "controller.error", {
           code: "authorization",
           message: "Controller authorization changed. Reconnect the phone.",
@@ -806,7 +806,7 @@ function createController({
       dropped++;
       return;
     }
-    if (readAuthorization()?.token !== session.token) {
+    if (readAuthorization(socket)?.token !== session.token) {
       finish(
         "Controller authorization changed. Reopen the app with the connection command",
         true,

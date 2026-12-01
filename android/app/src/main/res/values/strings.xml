@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="usb_link">USB</string>
+    <string name="usb_link">USB debugging</string>
     <string name="wireless_link">Wireless debugging</string>
     <string name="controller_link_status">%1$s · %2$s</string>
     <string name="app_name">CompassLink3D</string>
     <string name="mouse_sensitivity">Touch sensitivity</string>
     <string name="mouse_sensitivity_value">Touch sensitivity · %1$.2f×</string>
     <string name="mouse_sensitivity_preset">%1$.2f×</string>
-    <string name="sensor_ready">Ready - USB or wireless ADB tunnel required</string>
+    <string name="sensor_ready">Ready to stream</string>
+    <string name="choose_pc_to_stream">Choose a PC in Connect to send samples.</string>
+    <string name="connecting_to_pc">Connecting to the PC…</string>
+    <string name="pairing_scanner_title">Scan PC pairing code</string>
+    <string name="pairing_scanner_aim">Point the camera at the QR code in Devices → Pair new phone on your PC.</string>
+    <string name="pairing_scanner_loading">Opening the camera…</string>
+    <string name="pairing_scanner_unavailable">This device has no camera. Go back and enter the pairing code.</string>
+    <string name="pairing_scanner_denied">Camera access is needed to scan. Allow it in Settings, or go back and enter the pairing code.</string>
+    <string name="pairing_scanner_failed">The camera couldn’t open. Close other camera apps and try again, or go back and enter the pairing code.</string>
+    <string name="pairing_scanner_back">Back to Connect</string>
+    <string name="pairing_scanner_settings">Camera permission settings</string>
+    <string name="pairing_scanner_retry">Try camera again</string>
     <string name="sensor_name">Sensor: %1$s</string>
     <string name="sensor_unavailable">unavailable</string>
     <string name="sensor_missing">No supported rotation-vector sensor found</string>
@@ -17,7 +28,6 @@
     <string name="streaming_stopped">Stopped</string>
     <string name="unsaved_profile_title">%1$s *</string>
     <string name="stream_interrupted">Streaming interrupted. Tap Start streaming to resume.</string>
-    <string name="checking_receiver">Checking the PC receiver…</string>
     <string name="capture_invalid_mouse_slot">This slot accepts a mouse button. Cancel and reopen to try PC capture again.</string>
     <string name="capture_unsupported_key">Unsupported key. Try another key or choose it manually.</string>
     <string name="capture_expired">PC capture expired or the receiver is unavailable. Reopen capture to get a new code.</string>

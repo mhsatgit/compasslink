@@ -5,30 +5,41 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.IOException
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** Streams the latest sensor sample and ordered controller events over one ADB reverse socket. */
-internal class UsbSensorTransport(
-    private val controllerToken: String?,
+/** Streams the latest sensor sample and ordered controller events over an authenticated link. */
+internal class ControllerTransport(
+    connector: SessionConnector,
     descriptor: JSONObject?,
-    private val onSensorStatus: (Boolean) -> Unit,
-    private val onControllerStatus: (Boolean, String) -> Unit,
-    private val onAuthorized: () -> Unit,
-    private val onAuthorizationRejected: () -> Unit,
+    onLinkStatus: (LinkStatus, ConnectionEndpoint?) -> Unit,
+    onControllerStatus: (Boolean, String) -> Unit,
+    onAuthorized: () -> Unit,
+    onAuthorizationRejected: () -> Unit,
 ) {
+    private val connector = connector
+    private val onLinkStatus = onLinkStatus
+    private val onControllerStatus = onControllerStatus
+    private val onAuthorized = onAuthorized
+    private val onAuthorizationRejected = onAuthorizationRejected
+
     private class ProfileRequest(val descriptor: JSONObject) {
         val serialized = descriptor.toString()
         val createdAt = SystemClock.elapsedRealtime()
     }
-    private data class Pending(val request: ProfileRequest, val revision: Long)
+    private class Pending(request: ProfileRequest, revision: Long) {
+        val request = request
+        val revision = revision
+    }
 
-    private class ControllerLink(val socket: Socket, val protocol: ControllerProtocol) {
+    private class ControllerLink(socket: Socket, protocol: ControllerProtocol) {
+        val socket = socket
+        val protocol = protocol
         val digital = ArrayBlockingQueue<ControllerInput>(64)
         val touch = TouchPointerQueue()
         val motionReports = MotionPointerReports()
@@ -36,6 +47,7 @@ internal class UsbSensorTransport(
         val wake = ArrayBlockingQueue<Unit>(1)
         @Volatile var authenticated = false
         @Volatile var pending: Pending? = null
+        @Volatile var failure: String? = null
 
         fun clearInput() {
             digital.clear()
@@ -45,6 +57,11 @@ internal class UsbSensorTransport(
         }
     }
 
+    private class RoundTrip {
+        @Volatile var sentAt = -1L
+        @Volatile var roundTripMs: Long? = null
+    }
+
     private val latest = AtomicReference<SensorSample?>()
     private val requested = AtomicReference(descriptor?.let(::ProfileRequest))
     @Volatile var freshMotion = emptyList<String>()
@@ -52,43 +69,65 @@ internal class UsbSensorTransport(
     private val controllerLink = AtomicReference<ControllerLink?>()
     private val readyLink = AtomicReference<ControllerLink?>()
     private val profileLock = Any()
+    private val overflow = AtomicInteger()
     val profileReady: Boolean get() = readyLink.get()?.pending?.request?.let { it === requested.get() } == true
+    val queuedReports: Int get() = readyLink.get()?.let { it.digital.size + it.touch.size } ?: 0
+    val queueOverflows: Int get() = overflow.get()
     @Volatile private var running = true
     private var worker: Thread? = null
 
     fun start() {
         check(worker == null) { "Transport already started" }
-        worker = thread(name = "CompassLink3D-ADB", isDaemon = true) {
+        worker = thread(name = "CompassLink3D-transport", isDaemon = true) {
+            var attempts = 0
             try {
                 while (running) {
-                    val socket = Socket()
-                    connection.set(socket)
+                    var opened: OpenedLink? = null
                     var replies: Thread? = null
+                    var openedAt = 0L
+                    var failure: LinkException? = null
+                    var controller: ControllerLink? = null
+                    val roundTrip = if (connector.network) RoundTrip() else null
                     try {
-                        if (!running) return@thread
-                        socket.connect(InetSocketAddress("127.0.0.1", 8765), 1500)
-                        socket.tcpNoDelay = true
-                        onSensorStatus(true)
-                        val link = controllerToken?.let {
-                            ControllerLink(socket, ControllerProtocol(it, OutputMode.HYBRID))
+                        val established = connector.open("controller") { socket ->
+                            connection.set(socket)
+                            if (!running) {
+                                closeSocket(socket)
+                                throw InterruptedException()
+                            }
                         }
+                        opened = established
+                        openedAt = SystemClock.elapsedRealtime()
+                        onLinkStatus(LinkStatus(LinkPhase.CONNECTED, "Connected"), established.endpoint)
+                        val link = established.token?.let {
+                            ControllerLink(established.socket, ControllerProtocol(it, OutputMode.HYBRID))
+                        }
+                        controller = link
                         controllerLink.set(link)
-                        if (link != null) replies = readReplies(link)
-                        writePackets(socket.getOutputStream().bufferedWriter(Charsets.UTF_8), link)
+                        if (link != null) replies = readReplies(established, link, roundTrip)
+                        writePackets(established.writer, link, roundTrip)
+                    } catch (error: LinkException) {
+                        failure = error
                     } catch (_: IOException) {
                         // Close and retry the transport below.
                     } finally {
-                        val wasReady = readyLink.getAndSet(null) != null
+                        readyLink.getAndSet(null)?.clearInput()
                         controllerLink.set(null)
-                        connection.compareAndSet(socket, null)
-                        closeSocket(socket)
+                        latest.set(null)
+                        freshMotion = emptyList()
+                        connection.getAndSet(null)?.let(::closeSocket)
+                        opened?.socket?.let(::closeSocket)
                         replies?.join()
-                        if (running) onSensorStatus(false)
-                        if (running && requested.get() != null && (wasReady || replies == null)) {
-                            onControllerStatus(false, "Waiting for PC server and ADB tunnel.")
-                        }
                     }
-                    if (running) Thread.sleep(1000)
+                    if (!running) break
+                    val message = failure?.message ?: controller?.failure ?: if (connector.network) "PC connection interrupted."
+                        else "Waiting for the PC and ADB tunnel."
+                    val phase = if (failure?.canRetry == false) LinkPhase.FAILED else LinkPhase.RECONNECTING
+                    if (opened != null && SystemClock.elapsedRealtime() - openedAt >= 10_000) attempts = 0
+                    onLinkStatus(LinkStatus(phase, message, attempts + 1), null)
+                    if (requested.get() != null) onControllerStatus(false, message)
+                    if (phase == LinkPhase.FAILED) break
+                    Thread.sleep(reconnectDelay(attempts++))
                 }
             } catch (_: InterruptedException) {
                 // Closing the transport interrupts the writer's queue or reconnect wait.
@@ -96,12 +135,19 @@ internal class UsbSensorTransport(
         }
     }
 
-    private fun writePackets(writer: BufferedWriter, link: ControllerLink?) {
+    private fun writePackets(writer: BufferedWriter, link: ControllerLink?, roundTrip: RoundTrip?) {
         var nextControl = 0L
         var nextSample = 0L
         var nextContinuous = 0L
         while (running) {
             val now = SystemClock.elapsedRealtime()
+            if (link?.socket?.isClosed == true) return
+            if (roundTrip != null && now - roundTrip.sentAt >= 2000) {
+                roundTrip.sentAt = now
+                writer.sendLine(linkMessage("ping").put("nonce", now).apply {
+                    roundTrip.roundTripMs?.let { put("rttMs", it) }
+                }.toString())
+            }
             if (now >= nextSample) {
                 latest.getAndSet(null)?.let { writer.sendLine(it.encode()) }
                 nextSample = now + 20
@@ -110,7 +156,6 @@ internal class UsbSensorTransport(
                 Thread.sleep(20)
                 continue
             }
-            if (link.socket.isClosed) return
             val request = requested.get()
             if (request == null && link.authenticated) {
                 link.authenticated = false
@@ -167,21 +212,29 @@ internal class UsbSensorTransport(
         }
     }
 
-    private fun readReplies(link: ControllerLink): Thread {
-        link.socket.soTimeout = 3000
+    private fun readReplies(opened: OpenedLink, link: ControllerLink, roundTrip: RoundTrip?): Thread {
+        link.socket.soTimeout = if (roundTrip == null) 3000 else 6000
         return thread(name = "CompassLink3D-controller-replies", isDaemon = true) {
-            var lastError: String? = null
             try {
-                val reader = link.socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                val reader = opened.reader
                 while (running) {
                     val line = try {
                         reader.readControllerReply()
                     } catch (error: SocketTimeoutException) {
+                        if (roundTrip != null) throw error
                         val request = requested.get()
                         if (request == null || SystemClock.elapsedRealtime() - request.createdAt < 3000) continue
                         throw error
                     } ?: break
                     val reply = JSONObject(line)
+                    if (roundTrip != null && reply.optString("type") == "link.pong" &&
+                        reply.optInt("version") == CONNECTION_VERSION && reply.optLong("nonce", -2) == roundTrip.sentAt
+                    ) {
+                        val rtt = SystemClock.elapsedRealtime() - roundTrip.sentAt
+                        roundTrip.roundTripMs = rtt
+                        onLinkStatus(LinkStatus(LinkPhase.CONNECTED, "Connected", rttMs = rtt), opened.endpoint)
+                        continue
+                    }
                     if (!link.protocol.accepts(reply)) continue
                     when (reply.optString("type")) {
                         "controller.ready" -> {
@@ -194,7 +247,6 @@ internal class UsbSensorTransport(
                         "controller.profile.ready" -> {
                             val pending = link.pending ?: continue
                             if (reply.optLong("revision") != pending.revision) continue
-                            lastError = null
                             val ready = synchronized(profileLock) {
                                 pending.request === requested.get() && readyLink.compareAndSet(null, link)
                             }
@@ -211,14 +263,14 @@ internal class UsbSensorTransport(
                         "controller.profile.error" -> {
                             val pending = link.pending ?: continue
                             if (reply.optLong("revision") != pending.revision || pending.request !== requested.get()) continue
-                            lastError = reply.optString("message", "Controller profile rejected by the PC")
-                            onControllerStatus(false, lastError)
+                            onControllerStatus(false, reply.optString("message", "Controller profile rejected by the PC"))
                         }
                         "controller.error" -> {
                             val wasReady = readyLink.compareAndSet(link, null)
                             link.clearInput()
-                            lastError = reply.optString("message", "Windows controller unavailable")
-                            onControllerStatus(false, lastError)
+                            val error = reply.optString("message", "Windows controller unavailable")
+                            link.failure = error
+                            onControllerStatus(false, error)
                             if (reply.optString("code") == "authorization") {
                                 onAuthorizationRejected()
                                 break
@@ -230,14 +282,11 @@ internal class UsbSensorTransport(
             } catch (_: IOException) {
                 // EOF, timeout and connection errors take the same neutral reconnect path.
             } catch (_: JSONException) {
-                lastError = "Invalid controller reply from the PC."
-                onControllerStatus(false, lastError)
+                link.failure = "Invalid controller reply from the PC."
+                onControllerStatus(false, "Invalid controller reply from the PC.")
             } finally {
                 readyLink.compareAndSet(link, null)
                 closeSocket(link.socket)
-                if (running && requested.get() != null && lastError == null) {
-                    onControllerStatus(false, "Waiting for PC server and ADB tunnel.")
-                }
             }
         }
     }
@@ -294,6 +343,7 @@ internal class UsbSensorTransport(
             event is ControllerInput.TouchPointer -> link.touch.offer(event)
             release || event is ControllerInput.Digital || event == ControllerInput.Neutral -> if (!link.digital.offer(event)) {
                 // Losing even one transition can leave a native output held.
+                overflow.incrementAndGet()
                 readyLink.compareAndSet(link, null)
                 closeSocket(link.socket)
             }
@@ -325,3 +375,6 @@ internal class UsbSensorTransport(
         }
     }
 }
+
+internal fun reconnectDelay(attempt: Int, jitter: Long = kotlin.random.Random.nextLong(0, 250)): Long =
+    (500L shl attempt.coerceIn(0, 4)) + jitter.coerceIn(0, 249)

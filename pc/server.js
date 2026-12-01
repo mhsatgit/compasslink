@@ -8,6 +8,7 @@ const { WindowsInput } = require("./windows-input");
 const { WindowsGamepad } = require("./gamepad/windows-gamepad");
 const { normalizeQuaternion, parseMotion } = require("./motion-diagnostics");
 const { createInputCapture } = require("./input-capture");
+const { createNetworkReceiver } = require("./network/receiver");
 const HOST = "127.0.0.1";
 const MAX_FRAME = 32768;
 const STANDARD_FRAME = 4096;
@@ -17,6 +18,7 @@ const CONTENT_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  "img-src 'self' blob:",
   "connect-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -28,6 +30,7 @@ const ASSETS = new Map([
   ["/styles.css", ["styles.css", "text/css"]],
   ["/dashboard.js", ["dashboard.js", "text/javascript"]],
   ["/binding-ui.js", ["binding-ui.js", "text/javascript"]],
+  ["/devices.js", ["devices.js", "text/javascript"]],
   ["/orientation.js", ["orientation.js", "text/javascript"]],
 ]);
 
@@ -35,7 +38,7 @@ function parsePacket(line) {
   return parseSensorSample(JSON.parse(line));
 }
 
-function parseSensorSample(packet) {
+function parseSensorSample(packet, network = false) {
   const motion = packet?.motion == null ? null : parseMotion(packet.motion);
   const q = motion && packet.q === null ? null : normalizeQuaternion(packet?.q);
   return {
@@ -51,9 +54,11 @@ function parseSensorSample(packet) {
         ? packet.timestampNs.slice(0, 32)
         : null,
     accuracy: Number.isInteger(packet.accuracy) ? packet.accuracy : null,
-    connectionMode: ["usb", "wireless"].includes(packet.connectionMode)
-      ? packet.connectionMode
-      : "unknown",
+    connectionMode: network
+      ? "network"
+      : ["usb", "wireless"].includes(packet.connectionMode)
+        ? packet.connectionMode
+        : "unknown",
   };
 }
 
@@ -76,6 +81,45 @@ function readControllerAuthorization() {
   return null;
 }
 
+async function manageDevices(req, res, host, network) {
+  const json = (status, data) => {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(data));
+  };
+  if (req.method === "GET") {
+    if (req.headers.origin && req.headers.origin !== `http://${host}`)
+      return res.writeHead(403).end();
+    return json(200, network.snapshot());
+  }
+  if (req.method !== "POST")
+    return res.writeHead(405, { Allow: "GET, POST" }).end();
+  if (
+    req.headers.origin !== `http://${host}` ||
+    req.headers["x-compasslink-csrf"] !== network.csrf ||
+    req.headers["content-type"] !== "application/json"
+  )
+    return res.writeHead(403).end();
+  const size = Number(req.headers["content-length"]);
+  if (!Number.isInteger(size) || size < 1 || size > 8192)
+    return res.writeHead(413).end();
+  let data;
+  try {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return json(400, { error: "Invalid request" });
+  }
+  try {
+    const result = await network.command(data);
+    return result
+      ? json(200, result)
+      : json(409, { error: "This action is currently unavailable" });
+  } catch {
+    return json(500, { error: "Unable to save receiver changes" });
+  }
+}
+
 function createCompassServer({
   httpPort = 8000,
   sensorPort = 8765,
@@ -83,19 +127,29 @@ function createCompassServer({
   gamepad = new WindowsGamepad(),
   readAuthorization = readControllerAuthorization,
   controllerTimeoutMs,
+  network: networkOptions = false,
 } = {}) {
   const state = { last: null, receivedAt: null, count: 0 };
   let motion = null;
   let motionSocket = null;
   let motionAt = null;
+  const network =
+    networkOptions === false
+      ? null
+      : createNetworkReceiver(networkOptions, attachSocket);
+  const secureSockets = new WeakSet();
+  const authorization = (socket) =>
+    secureSockets.has(socket)
+      ? network.authorization(socket)
+      : readAuthorization();
   const controller = createController({
     engine,
     gamepad,
-    readAuthorization,
+    readAuthorization: authorization,
     timeoutMs: controllerTimeoutMs,
   });
   const clients = new Set();
-  const captures = createInputCapture(readAuthorization);
+  const captures = createInputCapture(authorization);
   const web = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Security-Policy", CONTENT_POLICY);
@@ -111,6 +165,10 @@ function createCompassServer({
       return;
     }
     const pathname = req.url.split("?", 1)[0];
+    if (pathname === "/api/devices" && network) {
+      await manageDevices(req, res, host, network);
+      return;
+    }
     if (pathname === "/input-capture" && req.method === "POST") {
       await captures.submitCapture(req, res, host);
       return;
@@ -156,8 +214,9 @@ function createCompassServer({
       res.writeHead(500).end("Unable to load dashboard asset");
     }
   });
-  const sensors = net.createServer((socket) => {
-    clients.add(socket);
+  function attachSocket(socket, policy) {
+    if (policy) secureSockets.add(socket);
+    else clients.add(socket);
     socket.setEncoding("utf8");
     socket.setNoDelay(true);
     socket.setTimeout(10000, () => socket.destroy());
@@ -166,7 +225,8 @@ function createCompassServer({
     let allowance = FRAME_BURST;
     let updatedAt = performance.now();
     socket.on("data", (chunk) => {
-      if (captureOnly) {
+      if (captureOnly || socket.writableLength > 65536) {
+        if (!captureOnly) policy?.backpressure();
         socket.destroy();
         return;
       }
@@ -176,7 +236,8 @@ function createCompassServer({
       buffer += chunk;
       let newline;
       while ((newline = buffer.indexOf("\n")) >= 0) {
-        if (allowance < 1) {
+        if (allowance < 1 || socket.writableLength > 65536) {
+          if (allowance >= 1) policy?.backpressure();
           socket.destroy();
           return;
         }
@@ -194,6 +255,11 @@ function createCompassServer({
         try {
           packet = JSON.parse(line);
         } catch {
+          if (policy) {
+            policy.parseError();
+            socket.destroy();
+            return;
+          }
           continue;
         }
         if (
@@ -206,7 +272,20 @@ function createCompassServer({
           socket.destroy();
           return;
         }
-        if (packet?.type === "link.check" && packet.version === 1) {
+        if (policy) {
+          if (socket.writableEnded || socket.destroyed) return;
+          if (policy.handle(packet)) {
+            if (policy.active()) clients.add(socket);
+            continue;
+          }
+          if (!policy.permit(packet)) {
+            socket.destroy();
+            return;
+          }
+          if (!clients.has(socket) && packet?.type !== "capture.listen")
+            clients.add(socket);
+        }
+        if (!policy && packet?.type === "link.check" && packet.version === 1) {
           socket.end('{"type":"link.ready","version":1}\n');
           return;
         }
@@ -220,7 +299,10 @@ function createCompassServer({
           continue;
         }
         try {
-          const { motion: diagnostics, ...sample } = parseSensorSample(packet);
+          const { motion: diagnostics, ...sample } = parseSensorSample(
+            packet,
+            Boolean(policy),
+          );
           const received = Date.now();
           if (diagnostics) {
             motion = diagnostics;
@@ -230,6 +312,7 @@ function createCompassServer({
             motion = null;
           }
           if (sample.q) {
+            policy?.sensor();
             state.last = sample;
             state.receivedAt = received;
             state.count++;
@@ -249,7 +332,8 @@ function createCompassServer({
       controller.disconnect(socket);
     });
     socket.on("error", () => socket.destroy());
-  });
+  }
+  const sensors = net.createServer((socket) => attachSocket(socket));
   sensors.maxConnections = MAX_SENSOR_CONNECTIONS;
   async function start() {
     const listen = (server, port) =>
@@ -263,6 +347,7 @@ function createCompassServer({
     try {
       await listen(sensors, sensorPort);
       await listen(web, httpPort);
+      await network?.start();
       engine.start();
       gamepad.start();
     } catch (error) {
@@ -281,6 +366,7 @@ function createCompassServer({
     await Promise.all([
       engine.close(),
       gamepad.close(),
+      network?.close(),
       ...[web, sensors].map(
         (server) =>
           new Promise((resolve) => {
@@ -294,10 +380,24 @@ function createCompassServer({
       ),
     ]);
   }
-  return { start, close };
+  return {
+    start,
+    close,
+    devices: network && {
+      snapshot: network.snapshot,
+      command: network.command,
+    },
+  };
 }
 if (require.main === module) {
-  const app = createCompassServer();
+  const app = createCompassServer({
+    network: {
+      port: Number(process.env.COMPASSLINK_NETWORK_PORT ?? 8766),
+      enabledByDefault: true,
+      bluetoothEnabled: true,
+      broadcastDiscovery: true,
+    },
+  });
   app
     .start()
     .then(() => {

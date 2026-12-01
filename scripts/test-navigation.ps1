@@ -1,4 +1,4 @@
-param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview)
+param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview, [switch]$QrScanner)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/toolchain.ps1"
@@ -37,10 +37,25 @@ function Back {
     Start-Sleep -Milliseconds 450
 }
 
+if ($QrScanner) {
+    # Start on Connect with camera permission already allowed in Android Settings.
+    $arrow = [char]0x2192
+    Tap 'Scan QR code'
+    [void](Find-Action 'Scan PC pairing code')
+    [void](Find-Action "Point the camera at the QR code in Devices $arrow Pair new phone on your PC.")
+    Back
+    [void](Find-Action 'Scan QR code')
+    Tap 'Scan QR code'
+    Tap 'Back to Connect'
+    [void](Find-Action 'Scan QR code')
+    Write-Output 'Passed in-task QR camera launch and both paths back to Connect.'
+    return
+}
+
 if ($Gyroscope) {
     # Start on Connect in portrait. This draft is discarded at the end.
     $dot = [char]0xB7
-    [void](Find-Action 'Check link')
+    [void](Find-Action 'Scan QR code')
     Tap 'Controllers'
     Tap 'New profile'
     Tap 'Create'
@@ -99,13 +114,21 @@ if ($Gyroscope) {
     Tap 'Discard'
     [void](Find-Action 'New profile')
     Back
-    [void](Find-Action 'Check link')
+    [void](Find-Action 'Scan QR code')
     Write-Output 'Passed gyroscope add, nested axis navigation, Cancel, Apply, undo, redo and draft discard.'
     return
 }
 
 # Start on Connect with the phone unlocked. Only the new, unsaved draft is discarded.
-[void](Find-Action 'Check link')
+[void](Find-Action 'Scan QR code')
+Tap 'Enter pairing code'
+[void](Find-Action 'Case-sensitive pairing code')
+Back
+[void](Find-Action 'Scan QR code')
+Tap 'Sensors'
+[void](Find-Action 'Manage connection')
+Back
+[void](Find-Action 'Scan QR code')
 Tap 'Controllers'
 Tap 'Play'
 [void](Find-Action 'Pause')
@@ -130,5 +153,5 @@ Back
 Tap 'Discard'
 [void](Find-Action 'New profile')
 Back
-[void](Find-Action 'Check link')
-Write-Output 'Passed Play, Back, Escape, Resume, editor, nested form, dirty draft and return-to-Connect checks.'
+[void](Find-Action 'Scan QR code')
+Write-Output 'Passed connection form, Sensors, Play, Back, Escape, Resume, editor, nested form and dirty draft navigation.'

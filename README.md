@@ -4,11 +4,11 @@
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-AGP_builtin-7F52FF?logo=kotlin&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)
-![Connection](https://img.shields.io/badge/Connection-USB%20%7C%20Wireless-009688)
+![Connection](https://img.shields.io/badge/Connection-Secure%20local%20network-009688)
 
 **CompassLink** turns an Android phone into a customizable controller for Windows. Use it as a touchpad, keyboard, virtual Xbox controller, or tilt and gyro controller. The local dashboard renders the phone’s orientation in 3D and shows live sensor and controller diagnostics.
 
-The Android companion uses an ADB reverse tunnel over USB or wireless debugging. USB works without Wi-Fi. Wireless debugging uses the same Wi-Fi network as the PC. An internet connection is needed for initial tool and dependency downloads.
+The companion connects directly to Windows over a local Wi-Fi network, either device’s hotspot, or USB tethering. Pair once and reconnect automatically when the app is in the foreground. Normal operation works offline after the PC dependencies and Android app are installed.
 
 **[Download CompassLink3D.apk](apk/CompassLink3D.apk)** · [SHA-256 checksum](apk/CompassLink3D.apk.sha256)
 
@@ -24,60 +24,67 @@ The Android companion uses an ADB reverse tunnel over USB or wireless debugging.
 
 ## Tech Stack
 
-| Category         | Technology                                        | Purpose                                                                   |
-| ---------------- | ------------------------------------------------- | ------------------------------------------------------------------------- |
-| Android app      | Kotlin, Android SensorManager                     | Touch layouts, motion processing, profile storage, and sensor acquisition |
-| Dashboard        | JavaScript, HTML Canvas, CSS                      | 3D orientation, telemetry, and controller diagnostics                     |
-| Desktop receiver | Node.js built-ins                                 | Loopback TCP receiver, input routing, and read-only HTTP API              |
-| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2            | Keyboard and mouse output, virtual USB devices, and XInput readback       |
-| Transport        | Android Debug Bridge                              | Pairing, USB or wireless connection, and reverse tunneling                |
-| Android build    | Android Gradle Plugin, Gradle, Android Studio JBR | APK builds and verification                                               |
+| Category         | Technology                                        | Purpose                                                                    |
+| ---------------- | ------------------------------------------------- | -------------------------------------------------------------------------- |
+| Android app      | Kotlin, Android SensorManager                     | Touch layouts, motion processing, profile storage, and sensor acquisition  |
+| Dashboard        | JavaScript, HTML Canvas, CSS                      | 3D orientation, telemetry, and controller diagnostics                      |
+| Desktop receiver | Node.js and TLS                                   | Authenticated LAN receiver, Windows input routing, and local dashboard API |
+| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2            | Keyboard and mouse output, virtual USB devices, and XInput readback        |
+| Transport        | TCP/TLS, mDNS/DNS-SD                              | Secure pairing, discovery, and streaming over a local IP network           |
+| Android build    | Android Gradle Plugin, Gradle, Android Studio JBR | APK builds and verification                                                |
 
 ## Getting Started
 
-Use the **prebuilt APK** to run CompassLink with the Windows dashboard. Use **Android Studio** to edit the Android project or build your own APK.
+### Connect to your PC
 
-### Requirements
-
-- **PC** — Windows 10 or 11 on x64 with PowerShell and [Node.js 18 or later](https://nodejs.org/).
-- **Phone** — Android 8 or later. Orientation and gyro features require the corresponding sensors.
-- **USB** — A USB data cable and USB debugging enabled.
-- **Wireless** — Android 11 or later, Wireless debugging enabled, and both devices on the same Wi-Fi network.
-- **USB HID keyboard, mouse, and virtual Xbox output** — The Windows helper and signed USB/IP driver. See [Virtual Gamepad Setup](#virtual-gamepad-setup).
-
-Download and extract the repository with GitHub’s **Code → Download ZIP** option, or clone it.
-
-```powershell
-git clone https://github.com/mhsatgit/CompassLink.git
-cd CompassLink
-```
-
-Run the following commands from the folder containing `package.json`.
-
-### Method 1 — Prebuilt APK and PC Dashboard
-
-1. Install the [prebuilt CompassLink3D.apk](apk/CompassLink3D.apk) on your phone. Android may ask you to allow installation from the app you opened the file with. The included APK is debug-signed.
-2. Start the receiver.
+1. Install the [Android APK](apk/CompassLink3D.apk) on a phone running Android 8 or later. Keep the same signing key for in-place updates.
+2. On Windows, install Node.js and run these commands in the CompassLink folder.
 
    ```powershell
+   npm ci
    npm start
    ```
 
-3. Open a second terminal in the same folder. Choose one of these connection commands.
+3. Join the phone and PC to the same Wi-Fi network. The PC can also use Ethernet on that network. For a direct link, use a mobile hotspot or USB tethering as described below.
+4. Open the [local dashboard](http://127.0.0.1:8000). The **Devices** section shows the first pairing invitation when the receiver is ready. To open another invitation, choose **Pair new phone**.
+5. In Android **Connect**, scan the QR code or choose **Enter pairing code** and type the eight case-sensitive characters displayed on the PC. Pairing starts automatically and both screens show the connection when it is ready.
+6. In Android, open **Controllers** to play or **Sensors** to stream. Windows controller output also requires the native helper described under [Virtual Gamepad Setup](#virtual-gamepad-setup).
 
-   | Connection               | Command                                      |
-   | ------------------------ | -------------------------------------------- |
-   | USB                      | `npm run connect:prebuilt:usb`               |
-   | Wireless, first pairing  | `npm run connect:prebuilt:wireless -- -Pair` |
-   | Wireless, already paired | `npm run connect:prebuilt:wireless`          |
+### Discovery and reconnect
 
-   For USB, unlock the phone and accept the debugging authorization prompt. For wireless pairing, open **Pair device with pairing code** on the phone and enter its address and code. When prompted to connect, use the separate address and port on the main **Wireless debugging** screen.
+Code pairing locates the PC with local discovery or Bluetooth. If discovery is restricted, the QR code carries the available receiver details. Each invitation expires after two minutes or after one phone pairs.
 
-4. Open the [local dashboard](http://127.0.0.1:8000). Tap **Check link** in the phone app if needed, then open **Sensors** or **Controllers**.
+A previously paired phone reconnects using its saved address and checks discovery for address changes when connection attempts resume. The **Saved PCs** menu offers Connect, Rename, Re-pair by QR and Forget PC. **Disconnect** also cancels automatic reconnect until you choose a PC again. To remove a phone’s authorization from Windows, use **Devices → Revoke**. Revocation closes its sessions immediately.
 
-The connection command uses ADB to create the tunnel and open the installed APK. It uses ADB from an existing Android SDK or your `PATH` when available. Otherwise, the first connection downloads and verifies Google's Platform-Tools 37.0.3 in your Windows user cache. The download needs an internet connection. [Google Platform-Tools and license](https://developer.android.com/tools/releases/platform-tools)
+### Hotspot and USB tethering
 
-### Method 2 — Develop in Android Studio
+- **Android hotspot** — Turn on the phone’s hotspot and join it on Windows. Use the same QR or pairing code.
+- **Windows hotspot** — Turn on Mobile hotspot in Windows settings and join it from Android. Use the same QR or pairing code.
+- **USB tethering** — Connect a USB data cable and turn on **USB tethering** in Android settings. Wait for the Windows network adapter to appear, then use the QR or pairing code. USB tethering creates an IP network over the cable. USB debugging is part of the separate legacy workflow.
+
+Hotspot isolation, carrier tethering restrictions, VPN routing and Windows firewall policy can affect reachability. When multicast discovery is blocked, the QR code can still use receiver addresses directly as long as TCP reaches the PC. CompassLink uses IPv4 in this release.
+
+### Bluetooth
+
+On Windows with Bluetooth Classic, run `npm run build:bluetooth` once with the .NET 10 SDK installed. Start or restart `npm start` to load the helper. Pair in the Android app using the QR or code as usual. CompassLink tries Wi-Fi first. Android may request Nearby Devices permission and show its own first-time Bluetooth pairing prompt. A Windows Bluetooth adapter must be enabled.
+
+### Windows Firewall
+
+Inspect adapters, current rules and the receiver port from PowerShell.
+
+```powershell
+.\scripts\setup-network.ps1 -Action Inspect
+```
+
+If the TCP connection is blocked, use an administrator terminal to allow Node on Private networks within the local subnet. Add **-Discovery** for mDNS and code discovery on UDP 5353 and 8766. Respond to the PowerShell confirmation prompt before applying a rule.
+
+```powershell
+.\scripts\setup-network.ps1 -Action Add -Discovery
+```
+
+For a trusted tethering or hotspot adapter classified as Public, explicitly name it with **-InterfaceAlias** and add **-AllowPublic**. Use **-Action Remove** with the same adapter and port to remove the rules created for that scope. Pass **-Discovery** when removing the discovery rule too. These commands leave the Windows network classification intact. If TCP 8766 is in use, set **COMPASSLINK_NETWORK_PORT** before starting the server and pass the same number to the firewall script with **-Port**.
+
+### Develop in Android Studio
 
 1. Install **Android Studio Rabbit 2 (2026.2.2 Patch 3)** or a later release that supports Android Gradle Plugin (AGP) 9.5. In Android Studio, choose **Open** and select the repository's `android/` folder. The `app` run configuration uses the module in `android/app/`. [Android Studio releases](https://developer.android.com/studio/releases)
 2. Open **Tools → SDK Manager** and confirm the **Android SDK Location**. Install these packages and accept the SDK licenses.
@@ -86,15 +93,7 @@ The connection command uses ADB to create the tunnel and open the installed APK.
    - **Optional emulator** — Install **Android Emulator** and an Android system image for API 26 or later, then create a virtual device in **Device Manager**.
 3. Under **Settings → Build, Execution, Deployment → Build Tools → Gradle**, use Android Studio's bundled **JBR 25** for the Gradle JVM and the **Gradle wrapper** distribution. Sync the project. The checked-in configuration pins Gradle **9.9.1**, AGP **9.5.1**, and the Gradle daemon to **JDK 25**. Android Studio records the SDK path in `android/local.properties`. Edit Kotlin, resources, and the manifest under `android/app/src/main/`. [Gradle JDK configuration](https://developer.android.com/build/jdks)
 4. Select **app**, choose your phone or emulator, and click **Run**. To generate a standalone debug APK, use **Build → Generate App Bundles or APKs → Generate APKs** with the `debug` variant selected. The APK is at `android/app/build/outputs/apk/debug/app-debug.apk`.
-5. Start the desktop receiver with `npm start` from the repository root. In another terminal, open the companion and set up the ADB tunnel and controller authorization.
-
-   | Device connection                    | Command                                          |
-   | ------------------------------------ | ------------------------------------------------ |
-   | USB after deployment from Studio     | `npm run connect:usb -- -SkipInstall`            |
-   | Wireless debugging, first pairing    | `npm run connect:wireless -- -Pair -SkipInstall` |
-   | Wireless debugging, paired in Studio | `npm run connect:wireless -- -SkipInstall`       |
-
-   These connection commands select a physical phone. If you generated the APK without deploying it, use `-Reinstall` in place of `-SkipInstall`. In-place updates require the same signing key. If you switch from the prebuilt APK to a local debug build signed with a different key, export any saved controller profiles before uninstalling the existing app.
+5. Start the desktop receiver and connect through the same workflow as an installed build. Use the [legacy ADB fallback](#legacy-adb-fallback) for development tunnel tests.
 
 The Windows scripts look for the SDK in `android/local.properties`, `ANDROID_HOME`, the legacy `ANDROID_SDK_ROOT`, and `%LOCALAPPDATA%\Android\Sdk`, in that order. `npm run build:android` is available for terminal builds. If Android Studio is installed in a custom location, set `ANDROID_STUDIO_JBR` to its `jbr` directory for this command.
 
@@ -176,9 +175,18 @@ For each play session, start the receiver with `npm start`, then run the helper 
 npm run start:gamepad
 ```
 
-Connect the phone with the USB or wireless command above, then enter Play Mode. For a keyboard profile with full-screen touch-look, check that the dashboard’s **Windows input engine** says **CompassLink Virtual USB HID Keyboard and Mouse connected**. If the profile was already playing when you started the helper, end its session, then select it and tap **Play** again. For an Xbox profile, check **Virtual Gamepad** on the dashboard or run `joy.cpl`.
+Connect the phone through the Android Connect tab, then enter Play Mode. For a keyboard profile with full-screen touch-look, check that the dashboard’s **Windows input engine** says **CompassLink Virtual USB HID Keyboard and Mouse connected**. If the profile was already playing when you started the helper, end its session, then select it and tap **Play** again. For an Xbox profile, check **Virtual Gamepad** on the dashboard or run `joy.cpl`.
 
-### Connection Command Options
+### Legacy ADB fallback
+
+For a development tunnel, enable the applicable debugging mode and run one of the following in a second terminal while the receiver runs.
+
+```powershell
+npm run connect:prebuilt:usb
+npm run connect:prebuilt:wireless -- -Pair
+```
+
+These commands forward the local TCP socket and launch Android with an authorization grant. Use **Connect → Connection help → Legacy ADB** to select a saved grant explicitly. If neither the installed SDK nor PATH supplies ADB, the script can install the pinned Platform-Tools in the user cache. [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
 
 Pass options after npm’s `--` separator.
 
@@ -205,7 +213,7 @@ Pass options after npm’s `--` separator.
 | Java / Kotlin bytecode target | 17                                                                  |
 | Android JVM test dependencies | JUnit 4.13.2, org.json 20240303                                     |
 
-Android Studio resolves Gradle and Android dependencies from the configured repositories. The desktop receiver uses Node.js built-ins. Run `npm ci` from the repository root to install the development formatter before running the desktop checks.
+Android Studio resolves Gradle and Android dependencies from the configured repositories. Run `npm ci` from the repository root before running the receiver or checks. It installs the pinned mDNS, certificate generation, QR and formatting dependencies.
 
 ## Project Structure
 
@@ -213,18 +221,22 @@ Android Studio resolves Gradle and Android dependencies from the configured repo
 | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `apk/`                                                   | Prebuilt Android companion and checksum                                           |
 | `android/app/src/`                                       | Android UI, profile editor, touch and motion processing, transport, and JVM tests |
-| `pc/server.js`                                           | Local HTTP server and TCP receiver                                                |
+| `pc/server.js`, `pc/network/`                            | Local HTTP dashboard, secure TCP receiver, pairing, and discovery                 |
 | `pc/dashboard.js`, `pc/orientation.js`                   | Dashboard rendering, quaternion math, and telemetry                               |
 | `pc/controller.js`, `pc/windows-input.js`, `pc/gamepad/` | Input validation, routing, and Windows output state                               |
 | `pc/windows/`                                            | Native Windows input and virtual-device helpers                                   |
 | `scripts/`                                               | Android builds and connections, Windows runtime setup, and cleanup                |
 | `tests/`                                                 | Desktop and integration tests                                                     |
 
+## Connection security
+
+The receiver uses a persistent installation identity and TLS public-key pinning. QR pairing uses the full fingerprint and a short-lived, single-use ticket. Typed-code pairing uses OPAQUE bound to the PC’s TLS public key. After either flow, Android stores the verified fingerprint and encrypts its credential with an Android Keystore key. Windows stores the identity and hashed credential verifiers in the current user’s `%LOCALAPPDATA%\CompassLink` directory. The dashboard requires loopback, same-origin management requests and a CSRF token. See [connection architecture, protocol and verification](docs/phase-5-network.md).
+
 ## Streaming Behavior
 
 Orientation and accelerometer listeners request a 20 ms interval. The gyro listener requests 10 ms when needed for motion. The dashboard shows measured sensor event rates, which depend on the phone. Telemetry sends the latest sample on a roughly 20 ms cadence. Touch-look reports use a separate ordered path so dashboard polling does not set the pointer update rate.
 
-Android sends newline-delimited JSON over the loopback TCP receiver on port `8765`. Orientation samples use normalized `[x, y, z, w]` quaternions on the PC. The rotation-vector sensor can provide magnetic heading. The game rotation sensor reports relative heading and can drift. Recenter adjusts the relative motion reference while keeping the absolute phone model intact. The dashboard sample age measures elapsed time since PC receipt.
+Android sends newline-delimited JSON over TLS 1.2 or later on TCP `8766` by default. The dashboard listens only on `127.0.0.1:8000`. The legacy ADB receiver listens only on `127.0.0.1:8765`. Orientation samples use normalized `[x, y, z, w]` quaternions on the PC. The rotation-vector sensor can provide magnetic heading. The game rotation sensor reports relative heading and can drift. Recenter adjusts the relative motion reference while keeping the absolute phone model intact. The dashboard sample age measures elapsed time since PC receipt.
 
 ## API Endpoints
 
@@ -254,7 +266,7 @@ For a phone-side gyro editor navigation check, open CompassLink to **Connect** i
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -Gyroscope
 ```
 
-For a physical motion check, start the receiver and connect the phone using the existing USB or wireless command. Create the FPS configuration above and leave a text editor open on the PC for a temporary Pitch key mapping. Turn the phone slowly and then quickly through the same angle below the configured speed limit. Verify that Hold or Toggle gates motion, that stopping rotation stops the cursor, and that touchscreen look and buttons still respond. In the properties preview, check that moving the phone produces no PC input. Then test the aircraft setup in `joy.cpl` with the virtual gamepad helper running. Check both stick axes, throttle and recenter, and hold a touchscreen button while disabling a gyro that shares the same output. Finally, pause, background, switch profiles, disconnect, and stop the receiver while an output is held. Check that keys, buttons and sticks return to neutral. Repeat the connection and orientation checks in portrait, landscape and system rotation.
+For a physical motion check, start the receiver and connect the phone over the secure local receiver. Create the FPS configuration above and leave a text editor open on the PC for a temporary Pitch key mapping. Turn the phone slowly and then quickly through the same angle below the configured speed limit. Verify that Hold or Toggle gates motion, that stopping rotation stops the cursor, and that touchscreen look and buttons still respond. In the properties preview, check that moving the phone produces no PC input. Then test the aircraft setup in `joy.cpl` with the virtual gamepad helper running. Check both stick axes, throttle and recenter, and hold a touchscreen button while disabling a gyro that shares the same output. Finally, pause, background, switch profiles, disconnect, and stop the receiver while an output is held. Check that keys, buttons and sticks return to neutral. Repeat the connection and orientation checks in portrait, landscape and system rotation.
 
 For optional native tests with the Windows helper and driver running, use PowerShell.
 
@@ -265,8 +277,9 @@ node --test tests/gamepad-native.test.js
 
 ## Troubleshooting
 
-- **Phone is missing or unauthorized** — Unlock it, check that the USB cable supports data, and accept the debugging prompt. For wireless, reread the current address from the main debugging screen.
-- **Dashboard is waiting for the phone** — Confirm the receiver is running, rerun the matching connection command, and tap **Check link**.
+- **No nearby PCs** — Confirm local connections are enabled, then try scanning the QR code or try Bluetooth. If pairing still times out, check the Windows Firewall rule, the selected adapter, and any guest-network or hotspot isolation.
+- **Identity verification failed or the phone was revoked** — Open a new pairing window on the PC and pair again.
+- **Connected, but no Windows input** — Check that the profile synchronized and that the required Windows input backends are ready. **Connect → Diagnostics** shows TLS and network status. The dashboard reports controller and profile readiness separately.
 - **Virtual gamepad stays inactive** — Verify the driver and helper, then check that an XInput slot is available.
 - **A game ignores keyboard or mouse input** — Start the Windows helper before Play Mode. Check that the dashboard reports **Virtual USB HID Keyboard and Mouse connected**. Restart an older helper to enable USB mouse output. When using software input, launch the game and receiver normally so they run at the same privilege level.
 - **Motion output is idle** — Check sensor availability, the active mapping, and the gyro enable control. Tap **Recenter** to capture a new neutral pose.

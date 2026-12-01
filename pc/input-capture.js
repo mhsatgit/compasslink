@@ -9,8 +9,8 @@ const validCode = (code) =>
 function createInputCapture(readAuthorization) {
   let offer;
 
-  function authorized(token, mode) {
-    const grant = readAuthorization();
+  function authorized(socket, token, mode) {
+    const grant = readAuthorization(socket);
     return (
       grant?.mode === mode &&
       typeof grant.token === "string" &&
@@ -25,8 +25,8 @@ function createInputCapture(readAuthorization) {
     if (
       packet.version !== 1 ||
       !validCode(packet.code) ||
-      !["usb", "wireless"].includes(packet.mode) ||
-      !authorized(packet.token, packet.mode)
+      !["usb", "wireless", "network"].includes(packet.mode) ||
+      !authorized(socket, packet.token, packet.mode)
     ) {
       socket.end('{"type":"capture.unavailable"}\n');
       return;
@@ -83,7 +83,7 @@ function createInputCapture(readAuthorization) {
       current.code !== data.code ||
       current.expiresAt <= Date.now() ||
       current.socket.destroyed ||
-      !authorized(current.token, current.mode)
+      !authorized(current.socket, current.token, current.mode)
     ) {
       res.writeHead(404).end();
       return;

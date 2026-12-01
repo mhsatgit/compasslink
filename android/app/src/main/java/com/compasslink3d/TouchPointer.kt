@@ -37,6 +37,7 @@ internal class TouchPointer(
 /** Keeps a short ordered window of touch reports. Old motion is never replayed after a stall. */
 internal class TouchPointerQueue {
     private val pending = ArrayBlockingQueue<ControllerInput.TouchPointer>(48)
+    val size get() = pending.size
     val hasPending get() = pending.isNotEmpty()
 
     fun offer(event: ControllerInput.TouchPointer) {

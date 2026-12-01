@@ -9,15 +9,16 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.TextView
 import org.json.JSONObject
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 internal fun Context.captureBinding(
     keys: Set<String>,
     mouseOnly: Boolean,
-    grant: ControllerGrant?,
+    connector: SessionConnector?,
     back: () -> Unit,
     accept: (Binding) -> Unit,
 ) {
@@ -31,7 +32,7 @@ internal fun Context.captureBinding(
         isFocusableInTouchMode = true
         setPadding(px(20), px(14), px(20), px(16))
     }
-    val offer = hint(if (grant == null) "Connect to CompassLink on your PC to use dashboard capture."
+    val offer = hint(if (connector == null) "Connect to CompassLink on your PC to use dashboard capture."
         else "On your PC, open Capture a controller binding in the dashboard. Enter code $code.").apply {
         setPadding(px(20), 0, px(20), px(12))
     }
@@ -75,23 +76,29 @@ internal fun Context.captureBinding(
     input.setOnTouchListener { _, event -> event.actionMasked == MotionEvent.ACTION_DOWN && mouse(event) }
     dialog.show()
     input.requestFocus()
-    if (grant == null) return
-    val connection = Socket()
+    if (connector == null) return
+    val connection = AtomicReference<Socket?>()
+    val cancelled = AtomicBoolean()
     val main = Handler(Looper.getMainLooper())
-    dialog.setOnDismissListener { runCatching { connection.close() } }
+    dialog.setOnDismissListener {
+        cancelled.set(true)
+        connection.getAndSet(null)?.let { runCatching { it.close() } }
+    }
     thread(name = "compasslink-binding-capture", isDaemon = true) {
         val result = runCatching {
-            connection.use { socket ->
-                socket.connect(InetSocketAddress("127.0.0.1", 8765), 1500)
+            val link = connector.open("capture") { socket ->
+                connection.set(socket)
+                if (cancelled.get()) {
+                    runCatching { socket.close() }
+                    throw InterruptedException()
+                }
+            }
+            link.socket.use { socket ->
                 socket.soTimeout = 46_000
                 val request = JSONObject().put("type", "capture.listen").put("version", 1)
-                    .put("code", code).put("mode", grant.mode).put("token", grant.token)
-                socket.getOutputStream().bufferedWriter(Charsets.UTF_8).apply {
-                    write(request.toString())
-                    newLine()
-                    flush()
-                }
-                val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                    .put("code", code).put("mode", connector.mode).put("token", link.token)
+                link.send(request)
+                val reader = link.reader
                 val ready = JSONObject(reader.readControllerReply() ?: return@use null)
                 if (ready.optString("type") != "capture.ready") return@use null
                 val response = JSONObject(reader.readControllerReply() ?: return@use null)

@@ -7,19 +7,11 @@ const field = (id, value) => {
   const element = document.getElementById(id);
   if (element.textContent !== value) element.textContent = value;
 };
-const modeButtons = document.querySelectorAll("[data-mode]");
-for (const button of modeButtons) {
-  button.addEventListener("click", () => {
-    for (const option of modeButtons) {
-      const selected = option === button;
-      option.classList.toggle("selected", selected);
-      option.setAttribute("aria-pressed", String(selected));
-    }
-    document.getElementById("guide-usb").hidden = button.dataset.mode !== "usb";
-    document.getElementById("guide-wireless").hidden =
-      button.dataset.mode !== "wireless";
-  });
-}
+const connectionLabels = {
+  network: "secure local network",
+  wireless: "wireless debugging",
+  usb: "USB debugging",
+};
 let quaternion = [0, 0, 0, 1];
 let orbit = [0, 0];
 let pointer = null;
@@ -206,8 +198,7 @@ const keyLabels = { SPACE: "Space", ESCAPE: "Escape" };
 let renderedMappings = null;
 
 function renderController(controller, connected) {
-  const link =
-    controller?.connectionMode === "wireless" ? "wireless debugging" : "USB";
+  const link = connectionLabels[controller?.connectionMode] ?? "ADB tunnel";
   const modes = {
     gamepad: "Virtual Gamepad",
     keyboard: "Keyboard / Mouse",
@@ -688,15 +679,9 @@ async function poll() {
         ? "No active stream"
         : data.stale
           ? data.controller.active
-            ? data.controller.connectionMode === "wireless"
-              ? "Controller via wireless debugging"
-              : "Controller via USB cable"
+            ? `Controller via ${connectionLabels[data.controller.connectionMode] ?? "ADB tunnel"}`
             : "Waiting for fresh sensor samples"
-          : mode === "wireless"
-            ? "Streaming via wireless debugging"
-            : mode === "usb"
-              ? "Streaming via USB cable"
-              : "Streaming via ADB tunnel",
+          : `Streaming via ${connectionLabels[mode] ?? "ADB tunnel"}`,
     );
     renderController(data.controller, data.connected);
     renderMotion(data);

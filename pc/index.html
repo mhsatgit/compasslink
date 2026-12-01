@@ -10,9 +10,7 @@
     <main>
       <header class="top">
         <div>
-          <div class="eyebrow">
-            USB + wireless sensor bridge &middot; local dashboard
-          </div>
+          <div class="eyebrow">Local dashboard</div>
           <h1>CompassLink3D</h1>
           <p class="sub">Live Android orientation, rendered on your PC.</p>
         </div>
@@ -21,32 +19,96 @@
           ><span id="connection" role="status">Waiting for phone</span>
         </div>
       </header>
-      <section class="connection-bar card" aria-label="Phone connection">
-        <div>
-          <div class="eyebrow">Connection mode</div>
-          <p id="active-mode" aria-live="polite">No active stream</p>
-        </div>
-        <div
-          class="mode-options"
-          role="group"
-          aria-label="Connection instructions"
-        >
-          <button
-            type="button"
-            class="mode-button selected"
-            data-mode="usb"
-            aria-pressed="true"
-          >
-            USB cable
-          </button>
-          <button
-            type="button"
-            class="mode-button"
-            data-mode="wireless"
-            aria-pressed="false"
-          >
-            Wireless debugging
-          </button>
+      <section
+        id="devices-panel"
+        class="card devices-card"
+        aria-labelledby="devices-title"
+        aria-busy="true"
+      >
+        <header class="cardhead">
+          <div>
+            <h2 id="devices-title">Devices</h2>
+            <div id="receiver-status" class="hint" role="status">
+              Checking local receiver…
+            </div>
+          </div>
+          <p id="active-mode" class="hint">No active stream</p>
+        </header>
+        <div class="devices-body">
+          <div class="receiver-summary">
+            <div>
+              <strong id="receiver-name">This PC</strong>
+              <div id="receiver-active" class="hint">No phone connected</div>
+            </div>
+            <div class="device-actions">
+              <button
+                type="button"
+                class="mode-button"
+                id="receiver-configure"
+                disabled
+              >
+                Enable local connections
+              </button>
+              <button
+                type="button"
+                class="mode-button selected"
+                id="receiver-pair"
+                disabled
+              >
+                Pair new phone
+              </button>
+            </div>
+          </div>
+          <p id="receiver-feedback" role="status"></p>
+          <div id="pair-panel" class="pair-panel" hidden>
+            <img id="pair-qr" alt="CompassLink pairing QR code" />
+            <div>
+              <h3>Pair your phone</h3>
+              <p>
+                Scan this QR code in CompassLink or enter this pairing code.
+              </p>
+              <code
+                id="pair-code"
+                class="pair-code"
+                aria-label="Case-sensitive pairing code"
+              ></code>
+              <p id="pair-expiry" class="hint"></p>
+              <button type="button" id="receiver-cancel" class="mode-button">
+                Close pairing
+              </button>
+            </div>
+          </div>
+          <div>
+            <h3>Paired phones</h3>
+            <p id="receiver-paired-empty" class="hint">No paired phones</p>
+            <ul id="receiver-paired" class="device-list"></ul>
+          </div>
+          <details>
+            <summary>Network settings</summary>
+            <dl>
+              <dt>Receiver addresses</dt>
+              <dd id="receiver-addresses"></dd>
+              <dt>Session diagnostics</dt>
+              <dd id="receiver-diagnostics"></dd>
+            </dl>
+            <p id="receiver-discovery" class="hint"></p>
+            <fieldset>
+              <legend>Allowed network adapters</legend>
+              <p class="hint">
+                With no selection, the receiver uses all adapters with private
+                or link-local IPv4 addresses.
+              </p>
+              <div id="receiver-interfaces" class="receiver-interfaces"></div>
+              <button
+                type="button"
+                class="mode-button"
+                id="receiver-apply"
+                disabled
+              >
+                Apply adapters
+              </button>
+            </fieldset>
+          </details>
         </div>
       </section>
       <section
@@ -245,52 +307,26 @@
       </section>
       <section class="bottom">
         <article class="card info">
-          <h2>Connect your phone</h2>
-          <div id="guide-usb">
-            <p>
-              Enable USB debugging, connect a data cable, and accept the
-              authorization prompt.
-            </p>
-            <pre><code>npm run connect:usb</code></pre>
-            <p>
-              Run <code>npm start</code>, then tap
-              <strong>Start streaming</strong> on your phone.
-            </p>
-            <span class="pill">Android 8+</span
-            ><span class="pill">No Wi-Fi needed</span>
-          </div>
-          <div id="guide-wireless" hidden>
-            <p>
-              On Android 11+, connect both devices to the same Wi-Fi. Enable
-              Developer options &gt; Wireless debugging &gt; Pair device with
-              pairing code.
-            </p>
-            <pre><code>npm run connect:wireless -- -Pair</code></pre>
-            <p>
-              Enter the pairing address and code when prompted, then the
-              connection address from the main Wireless debugging page. These
-              ports are different.
-            </p>
-            <pre><code>npm run connect:wireless</code></pre>
-            <p>
-              Use this shorter command after pairing. Run
-              <code>npm start</code> and tap <strong>Start streaming</strong>.
-              No USB cable is required.
-            </p>
-            <span class="pill">Android 11+</span
-            ><span class="pill">Same Wi-Fi</span>
-          </div>
-          <p class="connection-note">
-            These buttons show setup instructions. Run the commands in the
-            project terminal. For a manually installed APK, use
-            <code>npm run connect:prebuilt:usb</code> or
-            <code>npm run connect:prebuilt:wireless</code> (add
-            <code>-- -Pair</code> for first-time wireless pairing). Source
-            commands also reuse installed apps; pass
-            <code>-- -Reinstall</code> after rebuilding.
+          <h2>Connection help</h2>
+          <p>
+            Use the same Wi-Fi network, connect one device to the other's
+            hotspot, or enable USB tethering on Android with a data cable. Then
+            enable local connections above.
           </p>
-          <span class="pill">No cloud services</span
-          ><span class="pill">Local dashboard</span>
+          <p>
+            If discovery is unavailable, scan the QR code or use an address
+            shown in network settings. Allow the receiver through Windows
+            Firewall on the trusted adapter.
+          </p>
+          <details>
+            <summary>Legacy ADB setup</summary>
+            <p>
+              For a development tunnel, run
+              <code>npm run connect:prebuilt:usb</code> or
+              <code>npm run connect:prebuilt:wireless -- -Pair</code>. On
+              Android, choose Legacy ADB from Connection help.
+            </p>
+          </details>
         </article>
         <article class="card info">
           <h2>Orientation notes</h2>
@@ -304,5 +340,6 @@
       </section>
     </main>
     <script type="module" src="/dashboard.js"></script>
+    <script type="module" src="/devices.js"></script>
   </body>
 </html>

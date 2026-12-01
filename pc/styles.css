@@ -9,6 +9,12 @@
   --connected: #f5f5f7;
   --red: #ff8490;
 }
+.pair-code {
+  display: block;
+  margin-block: 0.5rem;
+  font-size: 1.65rem;
+  letter-spacing: 0.15em;
+}
 * {
   box-sizing: border-box;
 }
@@ -92,6 +98,94 @@ h1 {
 .cardhead h2 {
   font-size: 15px;
   margin: 0;
+}
+.devices-card {
+  margin-bottom: 18px;
+}
+.devices-body {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+}
+.devices-body p {
+  margin: 0;
+}
+.devices-body h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.receiver-summary,
+.device-actions,
+.pair-panel,
+.device-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.receiver-summary {
+  justify-content: space-between;
+}
+.device-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.device-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.device-list li > div {
+  flex: 1 1 170px;
+  overflow-wrap: anywhere;
+}
+.devices-card button {
+  min-height: 44px;
+}
+.devices-card summary,
+.info summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.devices-card dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+.devices-card dt {
+  color: var(--muted);
+}
+.devices-card fieldset {
+  min-width: 0;
+  border: 1px solid var(--line);
+}
+.receiver-interfaces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.receiver-interfaces label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+}
+.pair-panel {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  gap: 18px;
+}
+.pair-panel[hidden],
+.devices-body p:empty {
+  display: none;
+}
+.pair-panel img {
+  width: min(204px, 100%);
+  aspect-ratio: 1;
+  background: white;
+}
+.pair-panel button {
+  margin-top: 8px;
 }
 .hint {
   font-size: 12px;
@@ -238,15 +332,6 @@ canvas:focus-visible {
   color: var(--muted);
   font-size: 13px;
 }
-.pill {
-  display: inline-block;
-  margin: 12px 6px 0 0;
-  padding: 5px 9px;
-  background: #241014;
-  border-radius: 20px;
-  color: #f5f5f7;
-  font-size: 12px;
-}
 @media (max-width: 760px) {
   main {
     padding-top: 24px;
@@ -268,23 +353,6 @@ canvas:focus-visible {
   }
 }
 
-.connection-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 18px 20px;
-  margin-bottom: 18px;
-}
-.connection-bar p {
-  margin: 5px 0 0;
-  color: var(--muted);
-}
-.mode-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
 .mode-button {
   font: inherit;
   color: var(--muted);
@@ -311,17 +379,14 @@ pre {
   overflow-x: auto;
   color: var(--accent);
 }
-.info .connection-note {
-  margin-top: 14px;
+.info p + p,
+.info details {
+  margin-top: 10px;
 }
 [hidden] {
   display: none !important;
 }
 @media (max-width: 760px) {
-  .connection-bar {
-    flex-direction: column;
-    align-items: flex-start;
-  }
   .cardhead {
     flex-wrap: wrap;
     gap: 8px;

@@ -3,6 +3,7 @@ package com.compasslink3d
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.hardware.SensorManager
@@ -42,7 +43,7 @@ class MainActivity : Activity() {
     private lateinit var motionScreen: LinearLayout
     private var controllerPad: ControllerPad? = null
     private var controllerStatus: TextView? = null
-    private var controllerMessage = "Connecting to the PC through ADB…"
+    private var controllerMessage = "Connecting to the PC…"
     private var controllerRetry: Button? = null
     private var controllerOptions: View? = null
     private var playStatus: TextView? = null
@@ -57,10 +58,8 @@ class MainActivity : Activity() {
     private var library: ControllerProfiles? = null
     private var librarySelection: String? = null
     private var libraryScroll = 0
-    private var connectMode: TextView? = null
-    private var connectionLabel: TextView? = null
-    private var receiverGeneration = 0
-    private var recheckReceiver: (() -> Unit)? = null
+    private var connectScreen: ConnectScreen? = null
+    private lateinit var connections: ConnectionManager
     private var sensorLinkReady = false
     private var lastSensorPose: MotionQuaternion? = null
     private lateinit var sensorGauge: OrientationGauge
@@ -77,7 +76,6 @@ class MainActivity : Activity() {
     private val profileCodec by lazy { ProfileCodec(supportedKeys.toSet()) }
     private val profiles by lazy { ControllerProfileStore(this, profileCodec) }
     private val grantStore by lazy { ControllerGrantStore(noBackupFilesDir) }
-    private var controllerGrant: ControllerGrant? = null
     private var processors = emptyList<MotionProcessor>()
     private var gyroscopes = emptyMap<String, GyroscopeProcessor>()
     private var gyroPreview: GyroscopeProcessor? = null
@@ -96,14 +94,16 @@ class MainActivity : Activity() {
     private var controllerReady = false
     private var selectOnAcknowledgement = false
     private var announceSwitch = false
-    private var transport: UsbSensorTransport? = null
-    private var transportGrant: ControllerGrant? = null
+    private var transport: ControllerTransport? = null
+    private var transportConnector: SessionConnector? = null
     private var streaming = false
     private var foreground = false
+    private var bluetoothPermission: ((Boolean) -> Unit)? = null
     private var focused = false
     private var samples = 0L
     private var lastPanelTimestamp = 0L
-    private var connectionMode = "unknown"
+    private val connectionMode get() = connections.legacy?.mode
+        ?: if (connections.computer != null) "network" else "unknown"
 
     private fun launchGrant(intent: Intent) =
         ControllerGrant.parse(intent.getStringExtra("connection_mode"), intent.getStringExtra("controller_token"))
@@ -112,11 +112,8 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         val grant = launchGrant(intent) ?: return
         setIntent(intent)
-        controllerGrant = grant
-        connectionMode = grant.mode
-        connectMode?.text = if (connectionMode == "usb") "USB debugging" else "Wireless debugging"
-        recheckReceiver?.invoke()
-        syncTransport()
+        intent.removeExtra("controller_token")
+        connections.selectLegacy(grant)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,9 +124,14 @@ class MainActivity : Activity() {
         lastExclusiveOutput = exclusiveModes.firstOrNull { it.wire == savedInstanceState?.getString("exclusiveOutput") }
             ?: outputMode.takeUnless { it == OutputMode.HYBRID } ?: OutputMode.KEYBOARD
         pendingExport = savedInstanceState?.getString("profileExport")
-        controllerGrant = launchGrant(intent) ?: grantStore.saved
-        connectionMode = controllerGrant?.mode ?: intent.getStringExtra("connection_mode")
-            ?.takeIf { it == "usb" || it == "wireless" } ?: "unknown"
+        connections = ConnectionManager(this, ::requestBluetoothPermissions) { targetChanged ->
+            connectScreen?.render()
+            if (targetChanged && foreground) syncTransport()
+        }
+        launchGrant(intent)?.let {
+            intent.removeExtra("controller_token")
+            connections.selectLegacy(it)
+        }
         sensors = MotionSensors(getSystemService(SENSOR_SERVICE) as SensorManager, ::onGyroSample)
         val available = orientationSensor(sensors.available(MotionSensor.GAME), sensors.available(MotionSensor.ROTATION), false)
         status = TextView(this).apply {
@@ -155,6 +157,7 @@ class MainActivity : Activity() {
                 addView(sensorSummary)
                 addView(status)
                 addView(toggle)
+                addView(builderButton("Manage connection") { showConnect() })
                 addView(builderButton("Quaternion details") {
                     values.visibility = if (values.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 })
@@ -274,7 +277,7 @@ class MainActivity : Activity() {
             ))
             addView(controlPanel().apply {
                 addView(connectionStatus)
-                val retry = builderButton("Retry", icon = R.drawable.ic_controller_refresh) { replaceTransport() }
+                val retry = builderButton("Retry", icon = R.drawable.ic_controller_refresh) { manageOrRetry() }
                 controllerRetry = retry
                 addView(retry)
                 retry.visibility = View.GONE
@@ -369,7 +372,7 @@ class MainActivity : Activity() {
                     universalPanel = panel
                     addView(panel.view, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
                 }
-                playStatus = builderButton("", icon = R.drawable.ic_controller_refresh) { replaceTransport() }.apply {
+                playStatus = builderButton("", icon = R.drawable.ic_controller_refresh) { manageOrRetry() }.apply {
                     gravity = Gravity.CENTER
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                     addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
@@ -492,10 +495,7 @@ class MainActivity : Activity() {
     private fun browse(keepPausedSession: Boolean = false) {
         library?.let { librarySelection = playProfile?.id ?: it.selectedId; libraryScroll = it.scrollY }
         library = null
-        connectionLabel = null
-        receiverGeneration++
-        recheckReceiver = null
-        connectMode = null
+        connectScreen = null
         clearControllerScreen()
         if (!keepPausedSession) {
             editorOrigin = null
@@ -508,6 +508,7 @@ class MainActivity : Activity() {
 
     private fun mountDestination(next: Destination, body: View) {
         destination = next
+        connections.visibility(foreground, next == Destination.CONNECT)
         val shell = navigationShell(next, body) { target ->
             when (target) {
                 Destination.CONNECT -> showConnect()
@@ -522,89 +523,60 @@ class MainActivity : Activity() {
 
     private fun showConnect() {
         browse()
-        editorOrigin = null
-        val diagram = LinkDiagram(this)
-        val label = hint("Ready to check the PC link")
-        connectionLabel = label
-        val linkName = when (connectionMode) {
-            "usb" -> "USB debugging"
-            "wireless" -> "Wireless debugging"
-            else -> "ADB tunnel"
+        val recent = profiles.active
+        val screen = ConnectScreen(this, connections, { grantStore.saved }, ::scanPairingCode, ::connectionDiagnostics, recent) {
+            playController(recent)
         }
-        val previewParams = LinearLayout.LayoutParams(-1, px(76), 1f)
-        val content = builderRoot().apply {
-            addView(heading("CompassLink").apply { textSize = 32f })
-            addView(hint("PC connection"))
-            addView(controlPanel().apply {
-                addView(diagram, LinearLayout.LayoutParams(-1, px(108)))
-                addView(heading(linkName).also { connectMode = it })
-                addView(label)
-                lateinit var check: Button
-                fun refreshLink() {
-                    val generation = ++receiverGeneration
-                    diagram.state = ReceiverState.CHECKING
-                    label.setText(R.string.checking_receiver)
-                    check.isEnabled = false
-                    kotlin.concurrent.thread(isDaemon = true) {
-                        val connected = runCatching {
-                            java.net.Socket().use { socket ->
-                                socket.connect(java.net.InetSocketAddress("127.0.0.1", 8765), 1500)
-                                socket.soTimeout = 1500
-                                val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
-                                writer.write("""{"type":"link.check","version":1}""")
-                                writer.newLine()
-                                writer.flush()
-                                val line = socket.getInputStream().bufferedReader(Charsets.UTF_8).readControllerReply()
-                                val reply = line?.let { org.json.JSONObject(it) }
-                                reply?.optString("type") == "link.ready" && reply.optInt("version") == 1
-                            }
-                        }.getOrDefault(false)
-                        runOnUiThread {
-                            if (this@MainActivity.foreground && connectionLabel === label && generation == receiverGeneration) {
-                                check.isEnabled = true
-                                diagram.state = if (connected) ReceiverState.REACHABLE else ReceiverState.UNREACHABLE
-                                label.text = if (connected) "PC receiver reachable" else "Waiting for PC · Check setup"
-                                motionHandler.postDelayed({
-                                    if (this@MainActivity.foreground && connectionLabel === label && generation == receiverGeneration)
-                                        refreshLink()
-                                }, 5000L)
-                            }
-                        }
-                    }
-                }
-                check = builderButton("Check link", true, R.drawable.ic_controller_signal) {
-                    recheckReceiver = ::refreshLink
-                    refreshLink()
-                }
-                addView(actionRow(check, builderButton("Setup", icon = R.drawable.ic_controller_settings) {
-                    choose("Connection setup", listOf("USB debugging", "Wireless debugging")) { index ->
-                        val command = if (index == 0) "npm run connect:prebuilt:usb" else "npm run connect:prebuilt:wireless -- -Pair"
-                        information(if (index == 0) "Connect by USB" else "Connect by Wi-Fi",
-                            "Enable debugging on your phone. On the PC, run npm start and then run $command in a second terminal.")
-                    }
-                }))
-            })
-            addView(heading(if (profiles.hasPlayed) "Last played" else "Start with a controller")
-                .apply { setPadding(0, px(18), 0, px(6)) })
-            val recent = profiles.active
-            addView(controlPanel().apply {
-                addView(LayoutPreview(this@MainActivity).apply { profile = recent }, previewParams)
-                addView(heading(recent.name))
-                addView(actionRow(builderButton("Play controller", true, R.drawable.ic_controller_play) { playController(recent) }))
-            }, LinearLayout.LayoutParams(-1, -2, 1f))
+        connectScreen = screen
+        mountDestination(Destination.CONNECT, screen.view)
+        screen.render()
+    }
+
+    private fun connectionDiagnostics() {
+        val link = connections.status
+        val elapsed = connections.connectedSince?.let { (SystemClock.elapsedRealtime() - it) / 1000 }
+        information("Connection diagnostics", listOfNotNull(
+            link.message,
+            connections.endpoint?.let { "Receiver $it" },
+            if (connections.computer != null && link.phase == LinkPhase.CONNECTED) "Authentication verified" else null,
+            elapsed?.let { "Session duration $it s" },
+            link.rttMs?.let { "Network round-trip time $it ms" },
+            link.retry.takeIf { it > 0 }?.let { "Reconnect attempt $it" },
+            connections.lastDisconnect?.let { "Last interruption — $it" },
+            if (playProfile == null) "No controller profile active"
+                else if (controllerReady) "Profile synchronized" else "Profile awaiting synchronization",
+            "Pending button and pointer reports ${transport?.queuedReports ?: 0}",
+            "Input queue overflows ${transport?.queueOverflows ?: 0}",
+        ).joinToString("\n"))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanPairingCode() {
+        startActivityForResult(Intent(this, PairingScannerActivity::class.java), SCAN_PAIRING_CODE)
+    }
+
+    private fun requestBluetoothPermissions(discovery: Boolean, result: (Boolean) -> Unit) {
+        val missing = bluetoothPermissions(discovery).filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
-        val scroll = object : ScrollView(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val height = MeasureSpec.getSize(heightMeasureSpec)
-                previewParams.height = if (resources.configuration.layoutOrientation == ProfileOrientation.LANDSCAPE)
-                    maxOf(px(76), height / 2) else px(76)
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        when {
+            missing.isEmpty() -> result(true)
+            bluetoothPermission != null || isFinishing -> result(false)
+            else -> {
+                bluetoothPermission = result
+                requestPermissions(missing.toTypedArray(), BLUETOOTH_PERMISSION)
             }
-        }.apply {
-            isFillViewport = true
-            addView(content)
         }
-        mountDestination(Destination.CONNECT, scroll)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == BLUETOOTH_PERMISSION) {
+            val complete = bluetoothPermission
+            bluetoothPermission = null
+            complete?.invoke(grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED })
+        }
     }
 
     private fun showProfiles() {
@@ -637,7 +609,7 @@ class MainActivity : Activity() {
                     showControllerScreen(origin, playOrientation, false)
                 }
             }, ::orientController, controllerWindow, unsaved,
-            { profiles.profiles }, profiles.find(profile.id), { controllerGrant }, ::setGyroscopePreview)
+            { profiles.profiles }, profiles.find(profile.id), { connections.connector }, ::setGyroscopePreview)
         editor = screen
         workspace = Workspace.EDIT
         mountController(screen.view, profile.lockedOrientation)
@@ -645,6 +617,8 @@ class MainActivity : Activity() {
     }
 
     private fun mountController(view: View, orientation: ProfileOrientation? = null) {
+        connectScreen = null
+        connections.visibility(foreground, false)
         setContentView(view)
         view.requestApplyInsets()
         controllerWindow.immersive(playing || editor != null)
@@ -733,6 +707,21 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SCAN_PAIRING_CODE) {
+            if (resultCode != RESULT_OK) return
+            val contents = data?.getStringExtra(PairingScannerActivity.RESULT_CODE_TEXT) ?: return
+            val invite = try {
+                PairingInvite.parse(contents)
+            } catch (error: IllegalArgumentException) {
+                showError(error.message ?: "Invalid CompassLink QR code.")
+                return
+            } catch (_: org.json.JSONException) {
+                showError("The QR code does not contain valid CompassLink pairing details.")
+                return
+            }
+            connections.beginPairing(invite)
+            return
+        }
         val export = pendingExport
         if (requestCode == EXPORT_PROFILE || requestCode == EXPORT_BUNDLE) pendingExport = null
         val uri = data?.data ?: return
@@ -813,17 +802,24 @@ class MainActivity : Activity() {
         if (keepController) syncTransport()
     }
 
-    private fun replaceTransport() = syncTransport(force = true)
+    private fun manageOrRetry() {
+        if (connections.connector == null || connections.status.phase == LinkPhase.FAILED) showConnect()
+        else syncTransport(force = true)
+    }
 
     private fun syncTransport(force: Boolean = false) {
         val profile = playProfile ?: editorSessionProfile ?: editorOrigin?.let(profiles::find)
-        val grant = controllerGrant
-        val descriptor = profile?.takeIf { grant != null }?.hybridDescriptor(outputMode, playOrientation)
-        if (force || transportGrant != grant || (!streaming && descriptor == null)) closeTransport()
-        if (profile != null && descriptor == null) {
-            displayConnectionStatus(false, "Run the USB or wireless connection command to authorize this phone.")
-        }
-        if (!streaming && descriptor == null) {
+        val connector = connections.connector
+        val descriptor = profile?.takeIf { connector != null }?.hybridDescriptor(outputMode, playOrientation)
+        val keepLink = foreground && connector != null && (connector.network || streaming || descriptor != null)
+        if (force || transportConnector !== connector || !keepLink) closeTransport()
+        if (profile != null && descriptor == null)
+            displayConnectionStatus(false, "Choose a PC in Connect to enable controller input.")
+        if (!keepLink) {
+            if (streaming && connector == null) status.setText(R.string.choose_pc_to_stream)
+            if (connector != null && connections.legacy != null && foreground && !keepLink) {
+                connections.report(LinkStatus(LinkPhase.DISCONNECTED, "Legacy ADB selected. Open Controllers or Sensors to start."), null)
+            }
             syncSensorListener()
             updateKeepAwake()
             return
@@ -834,24 +830,27 @@ class MainActivity : Activity() {
             if (descriptor != null) {
                 val message = when {
                     controllerReady -> "Connected · Profile synchronized"
-                    changed -> "Synchronizing the controller profile…"
+                    changed && sensorLinkReady -> "Synchronizing the controller profile…"
                     else -> controllerMessage
                 }
                 displayConnectionStatus(controllerReady, message)
             }
+            if (streaming) status.text = if (sensorLinkReady) "PC receiver connected" else connections.status.message
             updateInputReadiness()
             if (controllerReady) acknowledgeProfile()
             updateKeepAwake()
             return
         }
-        if (descriptor != null) displayConnectionStatus(false, "Connecting to the PC through ADB…")
-        // Ignore callbacks from sessions that were closed or superseded.
-        lateinit var session: UsbSensorTransport
-        session = UsbSensorTransport(grant?.token, descriptor, { connected ->
+        connections.connecting()
+        if (descriptor != null) displayConnectionStatus(false, "Connecting to the PC…")
+        val grant = connections.legacy
+        lateinit var session: ControllerTransport
+        session = ControllerTransport(connector, descriptor, { link, endpoint ->
             runOnUiThread {
                 if (transport === session) {
-                    sensorLinkReady = connected
-                    if (streaming) status.text = if (connected) "PC receiver connected" else "PC receiver disconnected"
+                    sensorLinkReady = link.phase == LinkPhase.CONNECTED
+                    connections.report(link, endpoint)
+                    if (streaming) status.text = if (sensorLinkReady) "PC receiver connected" else link.message
                 }
             }
         }, { ready, message ->
@@ -877,18 +876,15 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (transport === session && grant != null) {
                     grantStore.forget(grant)
-                    if (launchGrant(intent) == grant) intent.removeExtra("controller_token")
-                    controllerGrant = grantStore.saved
-                    connectionMode = controllerGrant?.mode ?: "unknown"
-                    syncTransport()
+                    connections.disconnect()
                 }
             }
         })
-        transportGrant = grant
+        transportConnector = connector
         transport = session
         session.start()
         syncSensorListener()
-        if (streaming) setSensorConnectingStatus()
+        if (streaming) status.setText(R.string.connecting_to_pc)
         updateKeepAwake()
     }
 
@@ -910,20 +906,18 @@ class MainActivity : Activity() {
         controllerStatus?.text = if (link == null) message else getString(R.string.controller_link_status, link, message)
         playStatus?.apply {
             text = message
-            contentDescription = if (ready) null else "$message Tap to retry."
+            val action = if (connections.connector == null || connections.status.phase == LinkPhase.FAILED)
+                "Open Connect." else "Retry connection."
+            contentDescription = if (ready) null else "$message $action"
             visibility = if (ready) View.GONE else View.VISIBLE
         }
         controllerRetry?.apply {
-            text = if (ready) "Reconnect" else "Retry"
+            text = when {
+                ready -> "Reconnect"
+                connections.connector == null || connections.status.phase == LinkPhase.FAILED -> "Open Connect"
+                else -> "Retry"
+            }
             visibility = View.VISIBLE
-        }
-    }
-
-    private fun setSensorConnectingStatus() {
-        status.text = when (connectionMode) {
-            "usb" -> "Connecting through USB debugging."
-            "wireless" -> "Connecting through wireless debugging."
-            else -> "Connecting through ADB tunnel."
         }
     }
 
@@ -933,7 +927,7 @@ class MainActivity : Activity() {
         controllerReady = false
         sensorLinkReady = false
         transport = null
-        transportGrant = null
+        transportConnector = null
         controllerPad?.setReady(false)
         session?.close()
     }
@@ -1093,7 +1087,7 @@ class MainActivity : Activity() {
         super.onResume()
         foreground = true
         motionHandler.post(sensorUiTick)
-        recheckReceiver?.invoke()
+        connections.visibility(true, workspace == Workspace.BROWSE && destination == Destination.CONNECT)
         syncTransport()
         updateInputReadiness()
     }
@@ -1134,7 +1128,7 @@ class MainActivity : Activity() {
             Workspace.EDIT -> editor?.requestBack()
             Workspace.PLAY -> if (universalPanel?.dismissChoices() != true) setPlaying(false)
             Workspace.PAUSED -> showProfiles()
-            Workspace.BROWSE -> if (destination != Destination.CONNECT) showConnect() else return false
+            Workspace.BROWSE -> if (destination != Destination.CONNECT) showConnect() else return connections.cancelPairing()
         }
         return true
     }
@@ -1147,7 +1141,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         foreground = false
         gyroPreview?.stop()
-        receiverGeneration++
+        connections.visibility(false, workspace == Workspace.BROWSE && destination == Destination.CONNECT)
         motionHandler.removeCallbacks(sensorUiTick)
         if (playing) setPlaying(false)
         if (streaming) {
@@ -1161,6 +1155,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        connections.cancelPairing()
         closeTransport()
         motionHandler.removeCallbacks(motionTick)
         super.onDestroy()
@@ -1171,6 +1166,8 @@ class MainActivity : Activity() {
         const val EXPORT_PROFILE = 22
         const val EXPORT_BUNDLE = 23
         const val EXPORT_RECOVERY = 24
+        const val SCAN_PAIRING_CODE = 25
+        const val BLUETOOTH_PERMISSION = 26
         val exclusiveModes = listOf(OutputMode.KEYBOARD, OutputMode.GAMEPAD)
     }
 }

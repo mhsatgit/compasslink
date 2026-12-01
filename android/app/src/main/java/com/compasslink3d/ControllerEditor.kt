@@ -22,7 +22,7 @@ internal class ControllerEditor(
     unsaved: Boolean = false,
     private val availableProfiles: () -> List<ControllerProfile> = { emptyList() },
     savedProfile: ControllerProfile? = null,
-    private val captureGrant: () -> ControllerGrant? = { null },
+    private val captureConnection: () -> SessionConnector? = { null },
     private val gyroPreview: (GyroscopeProcessor?) -> Unit = {},
 ) {
     private val history = EditorHistory(initial)
@@ -610,7 +610,7 @@ internal class ControllerEditor(
         context.choose("Bind ${slot.wire}", choices, onBack = { bindings(control) }) {
             when (choices[it]) {
                 "Unbound" -> set(null)
-                "Capture keyboard or mouse" -> context.captureBinding(keys.toSet(), slot == Slot.TAP, captureGrant(),
+                "Capture keyboard or mouse" -> context.captureBinding(keys.toSet(), slot == Slot.TAP, captureConnection(),
                     { binding(control, slot) }, ::set)
                 "Mouse movement" -> set(Binding(BindingType.POINTER))
                 "Mouse wheel" -> set(Binding(BindingType.WHEEL))

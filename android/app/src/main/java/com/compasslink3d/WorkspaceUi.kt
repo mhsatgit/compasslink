@@ -4,8 +4,6 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.Gravity
@@ -316,45 +314,5 @@ internal class OrientationGauge(context: Context) : View(context) {
         pen.color = if (stale) MUTED_TEXT else CANVAS_ACCENT
         canvas.drawPath(needle.apply { rewind(); moveTo(0f, -radius*.83f); lineTo(radius*.19f, radius*.35f)
             lineTo(0f, radius*.16f); lineTo(-radius*.19f, radius*.35f); close() }, pen)
-    }
-}
-
-internal enum class ReceiverState { UNCHECKED, CHECKING, REACHABLE, UNREACHABLE }
-
-/** A diagram of receiver reachability, independent of the controller session. */
-internal class LinkDiagram(context: Context) : View(context) {
-    private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var surface: LinearGradient? = null
-    private val dashed = android.graphics.DashPathEffect(floatArrayOf(8f, 8f), 0f)
-    var state = ReceiverState.UNCHECKED
-        set(value) { field = value; invalidate() }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (w > 0) surface = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(),
-            PANEL_COLOR, SELECTED_SURFACE, Shader.TileMode.CLAMP)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        pen.style = Paint.Style.FILL
-        pen.shader = surface
-        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 22f, 22f, pen)
-        pen.shader = null
-        canvas.save()
-        val scale = min(width/300f, height/100f)
-        canvas.translate(width/2f, height/2f)
-        canvas.scale(scale, scale)
-        pen.style = Paint.Style.STROKE
-        pen.strokeWidth = 2.4f
-        pen.color = CANVAS_ACCENT
-        canvas.drawRoundRect(-112f, -27f, -84f, 27f, 5f, 5f, pen)
-        canvas.drawLine(-104f, 21f, -92f, 21f, pen)
-        pen.pathEffect = if (state == ReceiverState.REACHABLE) null else dashed
-        canvas.drawLine(-74f, 0f, 60f, 0f, pen)
-        pen.pathEffect = null
-        pen.color = CANVAS_TEXT
-        canvas.drawRoundRect(68f, -23f, 123f, 14f, 4f, 4f, pen)
-        canvas.drawLine(95f, 14f, 95f, 24f, pen)
-        canvas.drawLine(82f, 24f, 108f, 24f, pen)
-        canvas.restore()
     }
 }
