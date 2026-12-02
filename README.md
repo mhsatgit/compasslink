@@ -8,7 +8,7 @@
 
 **CompassLink** turns an Android phone into a customizable controller for Windows. Use it as a touchpad, keyboard, virtual Xbox controller, or tilt and gyro controller. The local dashboard renders the phone’s orientation in 3D and shows live sensor and controller diagnostics.
 
-The companion connects directly to Windows over a local Wi-Fi network, either device’s hotspot, or USB tethering. Pair once and reconnect automatically when the app is in the foreground. Normal operation works offline after the PC dependencies and Android app are installed.
+The companion connects directly to Windows over Wi-Fi, either device’s hotspot, USB tethering, or Bluetooth Classic. Pair once and reconnect automatically when the app is in the foreground. Normal operation works offline after the PC dependencies and Android app are installed.
 
 **[Download CompassLink3D.apk](apk/CompassLink3D.apk)** · [SHA-256 checksum](apk/CompassLink3D.apk.sha256)
 
@@ -47,7 +47,7 @@ The companion connects directly to Windows over a local Wi-Fi network, either de
 
 3. Join the phone and PC to the same Wi-Fi network. The PC can also use Ethernet on that network. For a direct link, use a mobile hotspot or USB tethering as described below.
 4. Open the [local dashboard](http://127.0.0.1:8000). The **Devices** section shows the first pairing invitation when the receiver is ready. To open another invitation, choose **Pair new phone**.
-5. In Android **Connect**, scan the QR code or choose **Enter pairing code** and type the eight case-sensitive characters displayed on the PC. Pairing starts automatically and both screens show the connection when it is ready.
+5. In Android, open the **Connect** tab. On **Connections**, scan the QR code or choose **Enter pairing code** and type the eight case-sensitive characters displayed on the PC. Pairing starts automatically and both screens show the connection when it is ready.
 6. In Android, open **Controllers** to play or **Sensors** to stream. Windows controller output also requires the native helper described under [Virtual Gamepad Setup](#virtual-gamepad-setup).
 
 ### Discovery and reconnect
@@ -56,9 +56,18 @@ Code pairing locates the PC with local discovery or Bluetooth. If discovery is r
 
 A previously paired phone reconnects using its saved address and checks discovery for address changes when connection attempts resume. The **Saved PCs** menu offers Connect, Rename, Re-pair by QR and Forget PC. **Disconnect** also cancels automatic reconnect until you choose a PC again. To remove a phone’s authorization from Windows, use **Devices → Revoke**. Revocation closes its sessions immediately.
 
+**Connections** also shows the last played controller’s layout and a **Play controller** shortcut above the saved and nearby PC lists. It previews the default controller before the first play session.
+
+### Advanced connection settings
+
+Tap the gear next to **Connections** to open **Advanced connection settings**.
+
+- **Connect by IP address** — On Windows, find your address and port under **Devices → Network settings → Receiver addresses**. Choose **Pair new phone** to get the eight-character code. Enter all three on Android. The default port is **8766**. This uses the same secure code exchange and works when automatic discovery is unavailable, as long as the phone can reach the receiver.
+- **Legacy ADB** — Follow the USB or wireless debugging instructions in [Legacy ADB fallback](#legacy-adb-fallback). The menu can select an authorization previously provisioned by the Windows connection script.
+
 ### Hotspot and USB tethering
 
-- **Android hotspot** — Turn on the phone’s hotspot and join it on Windows. Use the same QR or pairing code.
+- **Android hotspot** — Turn on the phone’s hotspot and join it on Windows. Use the same QR or pairing code. If Windows classifies the hotspot as Public, check the [Windows Firewall](#windows-firewall) steps for that trusted adapter.
 - **Windows hotspot** — Turn on Mobile hotspot in Windows settings and join it from Android. Use the same QR or pairing code.
 - **USB tethering** — Connect a USB data cable and turn on **USB tethering** in Android settings. Wait for the Windows network adapter to appear, then use the QR or pairing code. USB tethering creates an IP network over the cable. USB debugging is part of the separate legacy workflow.
 

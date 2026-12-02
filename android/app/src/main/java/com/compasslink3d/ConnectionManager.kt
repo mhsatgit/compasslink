@@ -195,6 +195,10 @@ internal class ConnectionManager(
         secure.pair(invite, name, track) { allowBluetooth(false) }
     }
 
+    fun beginDirectPairing(endpoint: ConnectionEndpoint, code: String) = pair { name, track ->
+        secure.pairByCode(code, listOf(endpoint), name, track)
+    }
+
     fun beginCodePairing(code: String) = pair { name, track ->
         val deadline = SystemClock.elapsedRealtime() + 2200
         while (receivers.isEmpty() && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)

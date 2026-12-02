@@ -4,11 +4,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import android.text.InputType
-import android.text.InputFilter
-import android.text.Editable
-import android.text.TextWatcher
-import android.widget.EditText
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -22,10 +17,11 @@ import java.util.Date
 internal class ConnectScreen(
     private val context: Context,
     private val connection: ConnectionManager,
-    private val savedGrant: () -> ControllerGrant?,
+    savedGrant: () -> ControllerGrant?,
     private val scan: () -> Unit,
     private val diagnostics: () -> Unit,
     recent: ControllerProfile,
+    hasPlayed: Boolean,
     play: () -> Unit,
 ) {
     private val linkTitle = context.heading("PC connection")
@@ -37,7 +33,9 @@ internal class ConnectScreen(
         if (!connection.cancelPairing()) connection.disconnect()
     }
     private val scanButton = context.builderButton("Scan QR code", true, click = scan)
-    private val manualButton = context.builderButton("Enter pairing code") { enterCode() }
+    private val dialogs = ConnectionDialogs(context, connection, savedGrant)
+    private val manualButton = context.builderButton("Enter pairing code", click = dialogs::enterCode)
+    private val settingsButton = context.iconButton("Advanced connection settings", R.drawable.ic_controller_settings, dialogs::advanced)
     private val saved = context.controlPanel()
     private val nearby = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var savedRows: List<PairedComputer>? = null
@@ -46,7 +44,11 @@ internal class ConnectScreen(
     private var storageError = false
     private val content = with(context) {
         builderRoot().apply {
-            section(heading("Connect").apply { textSize = 30f }, 0)
+            section(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(heading("Connections").apply { textSize = 30f }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(settingsButton)
+            }, 0)
             val current = controlPanel().apply {
                 addView(linkTitle)
                 addView(status)
@@ -59,6 +61,13 @@ internal class ConnectScreen(
                 addView(actionRow(scanButton, manualButton))
             }
             section(connectionOverview(current, add))
+            section(controlPanel().apply {
+                addView(heading(if (hasPlayed) "Last played controller" else "Controller preview"))
+                addView(hint(recent.name))
+                addView(LayoutPreview(context).apply { profile = recent },
+                    LinearLayout.LayoutParams(MATCH_PARENT, px(128)))
+                addView(builderButton("Play controller", icon = R.drawable.ic_controller_play, click = play))
+            })
             section(saved)
             section(controlPanel().apply {
                 addView(LinearLayout(context).apply {
@@ -69,13 +78,9 @@ internal class ConnectScreen(
                 addView(nearby)
             })
             section(actionRow(
-                builderButton("Connection help", icon = R.drawable.ic_controller_settings) { help() },
+                builderButton("Connection help") { help() },
                 builderButton("Diagnostics", click = diagnostics),
             ))
-            section(controlPanel().apply {
-                addView(heading(recent.name))
-                addView(builderButton("Play controller", icon = R.drawable.ic_controller_play, click = play))
-            })
             setPadding(0, 0, 0, px(12))
         }
     }
@@ -157,6 +162,7 @@ internal class ConnectScreen(
         linkAction.visibility = if (action.isEmpty()) View.GONE else View.VISIBLE
         scanButton.isEnabled = !connection.pairing
         manualButton.isEnabled = !connection.pairing
+        settingsButton.isEnabled = !connection.pairing
         renderSaved()
         renderNearby()
     }
@@ -194,45 +200,10 @@ internal class ConnectScreen(
         nearby.removeAllViews()
         if (devices.isEmpty()) nearby.addView(hint(message))
         devices.forEach { receiver ->
-            nearby.section(builderButton(receiver.name) { enterCode() }.apply {
+            nearby.section(builderButton(receiver.name, click = dialogs::enterCode).apply {
                 contentDescription = "${receiver.name}. Enter pairing code."
             }, 6)
         }
-    }
-
-    private fun enterCode() = with(context) {
-        val input = EditText(this).apply {
-            hint = "8-character code"
-            contentDescription = "Case-sensitive pairing code"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            setSingleLine()
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            filters = arrayOf(InputFilter { source, start, end, _, _, _ ->
-                val value = source.subSequence(start, end)
-                if (value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }) null
-                else value.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }
-            }, InputFilter.LengthFilter(8))
-        }
-        val dialog = AlertDialog.Builder(this).setTitle("Enter pairing code")
-            .setView(controlPanel().apply {
-                addView(hint("Use the 8-character code shown on your PC. Uppercase and lowercase letters matter."))
-                addView(input)
-            }).setNegativeButton("Cancel", null).create()
-        input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(text: Editable?) {
-                val code = text?.toString().orEmpty()
-                if (dialog.isShowing && pairingCode.matches(code)) {
-                    dialog.dismiss()
-                    connection.beginCodePairing(code)
-                }
-            }
-        })
-        dialog.escapeDismisses()
-        input.requestFocus()
-        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        dialog.show()
     }
 
     private fun manage(computer: PairedComputer) = with(context) {
@@ -254,7 +225,7 @@ internal class ConnectScreen(
     }
 
     private fun help(): Unit = with(context) {
-        choose("Connection help", listOf("Same Wi-Fi or Ethernet", "Mobile hotspot", "USB tethering", "Legacy ADB")) { choice ->
+        choose("Connection help", listOf("Same Wi-Fi or Ethernet", "Mobile hotspot", "USB tethering")) { choice ->
             when (choice) {
                 0 -> information("Same Wi-Fi or Ethernet", "Connect the PC and phone to the same local network. The PC can use Ethernet. Enable local connections in the PC dashboard. If a guest network blocks discovery, try the pairing QR code, or use a trusted network that allows device-to-device connections.")
                 1 -> information("Mobile hotspot", "Connect the phone to the PC hotspot, or connect the PC to the Android hotspot. If discovery is unavailable, use the pairing QR code. Some devices or carriers restrict tethering.")
@@ -264,14 +235,6 @@ internal class ConnectScreen(
                         val actions = listOf("android.settings.TETHER_SETTINGS", Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS)
                         actions.firstOrNull { runCatching { startActivity(Intent(it)) }.isSuccess }
                     }.create().apply { escapeDismisses(); show() }
-                3 -> {
-                    val grant = savedGrant()
-                    AlertDialog.Builder(this).setTitle("Legacy ADB")
-                        .setMessage("For development, run the USB or wireless connection command on the PC. It starts this app with an authorization grant and uses the ADB reverse tunnel.")
-                        .setNegativeButton("Done", null).apply {
-                            if (grant != null) setPositiveButton("Use saved grant") { _, _ -> connection.selectLegacy(grant) }
-                        }.create().apply { escapeDismisses(); show() }
-                }
             }
         }
     }

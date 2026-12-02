@@ -1,4 +1,4 @@
-param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview, [switch]$QrScanner)
+param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview, [switch]$QrScanner, [switch]$ConnectionSettings)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/toolchain.ps1"
@@ -35,6 +35,28 @@ function Tap([string]$Label) {
 function Back {
     & $adb @device shell input keyevent 4
     Start-Sleep -Milliseconds 450
+}
+
+if ($ConnectionSettings) {
+    [void](Find-Action 'Connections')
+    [void](Find-Action 'Play controller')
+    if (!(Read-Screen | Where-Object { $_.'content-desc' -like '*layout preview of*' })) {
+        throw 'The controller layout preview is missing from Connections.'
+    }
+    Tap 'Advanced connection settings'
+    Tap 'Connect by IP address'
+    $fields = @(Read-Screen | Where-Object { $_.class -eq 'android.widget.EditText' })
+    if ($fields.Count -ne 3 -or $fields[1].text -ne '8766') {
+        throw 'Direct connect must show IP address, port 8766, and pairing code fields.'
+    }
+    Tap 'Cancel'
+    Tap 'Advanced connection settings'
+    Tap 'Legacy ADB'
+    [void](Find-Action 'Legacy ADB')
+    Tap 'Done'
+    [void](Find-Action 'Scan QR code')
+    Write-Output 'Passed Connections preview, gear menu, direct IP form, and Legacy ADB navigation.'
+    return
 }
 
 if ($QrScanner) {

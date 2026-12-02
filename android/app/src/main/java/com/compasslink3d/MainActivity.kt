@@ -524,7 +524,8 @@ class MainActivity : Activity() {
     private fun showConnect() {
         browse()
         val recent = profiles.active
-        val screen = ConnectScreen(this, connections, { grantStore.saved }, ::scanPairingCode, ::connectionDiagnostics, recent) {
+        val screen = ConnectScreen(this, connections, { grantStore.saved }, ::scanPairingCode, ::connectionDiagnostics, recent,
+            profiles.hasPlayed) {
             playController(recent)
         }
         connectScreen = screen
