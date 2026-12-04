@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { EventEmitter, on, once } = require("node:events");
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const { randomUUID } = require("node:crypto");
 const net = require("node:net");
@@ -10,10 +10,14 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { GamepadState } = require("../pc/gamepad/gamepad-state");
 const { WindowsGamepad, BUTTONS } = require("../pc/gamepad/windows-gamepad");
 const { createCompassServer } = require("../pc/server");
+const { WindowsInput } = require("../pc/windows-input");
 
 const native =
   process.platform === "win32" &&
   process.env.COMPASSLINK_NATIVE_GAMEPAD_TEST === "1";
+const nativeSendInput =
+  process.platform === "win32" &&
+  process.env.COMPASSLINK_NATIVE_SENDINPUT_TEST === "1";
 const token = "a".repeat(64);
 const exec = promisify(execFile);
 const controls = [
@@ -59,6 +63,102 @@ async function waitFor(read, predicate) {
   }
   assert.fail("Expected native state. Last sample: " + JSON.stringify(last));
 }
+
+async function verifyCapsLockPulses(t, send, injected) {
+  // Observe Windows keyboard events independently, including the UP edge before the phone releases its button.
+  const script = `Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CapsProbe {
+    private delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll", SetLastError=true)] private static extern IntPtr SetWindowsHookEx(int kind, Hook callback, IntPtr module, uint thread);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(IntPtr message, IntPtr window, uint low, uint high, uint remove);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string name);
+    public static void Run() {
+        Hook callback = (code, message, data) => {
+            if (code >= 0 && Marshal.ReadInt32(data) == 0x14) {
+                int flags = Marshal.ReadInt32(data, 8);
+                Console.WriteLine(((flags & 0x80) == 0 ? "DOWN" : "UP") + " " + ((flags & 0x10) != 0));
+            }
+            return CallNextHookEx(IntPtr.Zero, code, message, data);
+        };
+        IntPtr hook = SetWindowsHookEx(13, callback, GetModuleHandle(null), 0);
+        if (hook == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        IntPtr messageBuffer = Marshal.AllocHGlobal(64);
+        try {
+            Console.WriteLine("ready");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 5500) {
+                PeekMessage(messageBuffer, IntPtr.Zero, 0, 0, 1);
+                System.Threading.Thread.Sleep(5);
+            }
+        } finally {
+            UnhookWindowsHookEx(hook);
+            Marshal.FreeHGlobal(messageBuffer);
+            GC.KeepAlive(callback);
+        }
+    }
+}
+'@
+[CapsProbe]::Run()`;
+  const probe = spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64"),
+    ],
+    { windowsHide: true },
+  );
+  t.after(() => probe.kill());
+  let diagnostic = "";
+  probe.stderr.on("data", (chunk) => {
+    diagnostic += chunk;
+  });
+  const lines = readline.createInterface({ input: probe.stdout });
+  const read = lines[Symbol.asyncIterator]();
+  const next = async () => (await read.next()).value;
+  assert.equal(await next(), "ready", diagnostic);
+  const flag = injected ? "True" : "False";
+  try {
+    send("DOWN");
+    assert.equal(await next(), `DOWN ${flag}`, diagnostic);
+    assert.equal(await next(), `UP ${flag}`, diagnostic);
+  } finally {
+    send("UP");
+    // Restore the pre-test Windows toggle state.
+    send("DOWN");
+    send("UP");
+  }
+  assert.equal(await next(), `DOWN ${flag}`, diagnostic);
+  assert.equal(await next(), `UP ${flag}`, diagnostic);
+  await read.return();
+  probe.kill();
+}
+
+test(
+  "SendInput emits a Caps Lock pulse before the controller button releases",
+  { skip: !nativeSendInput, timeout: 25000 },
+  async (t) => {
+    const engine = new WindowsInput();
+    t.after(() => engine.close());
+    engine.start();
+    await waitFor(() => engine.ready, Boolean);
+    assert.equal(await engine.arm(), true, engine.message);
+    assert.match(engine.message, /Windows software keyboard and mouse ready/);
+    const pulse = setInterval(() => engine.send("alive"), 500);
+    t.after(() => clearInterval(pulse));
+    await verifyCapsLockPulses(
+      t,
+      (action) =>
+        assert.equal(engine.send(`${action.toLowerCase()} CAPSLOCK`), true),
+      true,
+    );
+  },
+);
 
 test(
   "authenticated controller protocol drives real Windows XInput reports",
@@ -315,6 +415,12 @@ test(
           bindings: { press: { type: "KEYBOARD", key: "F9" } },
         },
         {
+          id: "caps",
+          label: "Caps Lock",
+          type: "BUTTON",
+          bindings: { press: { type: "KEYBOARD", key: "CAPSLOCK" } },
+        },
+        {
           id: "look",
           label: "Full-screen touch-look",
           type: "TOUCHPAD",
@@ -334,6 +440,11 @@ test(
     const first = await request("profile", { profile });
     assert.equal(first.type, "controller.profile.ready", first.message);
     revision = first.revision;
+    await verifyCapsLockPulses(
+      t,
+      (action) => send("input", { control: "caps", slot: "press", action }),
+      false,
+    );
     const slot = (await desktop()).gamepad.slot;
     send("axis", { control: "LEFT_STICK", x: 0.75, y: 0 });
     await waitFor(desktop, ({ gamepad }) => gamepad.observed?.leftX > 20000);
@@ -352,6 +463,23 @@ test(
       ({ gamepad }) => gamepad.observed?.buttons === 0x200,
     );
     assert.equal(await key(), true);
+    const neutral = await request("neutral", { confirm: 1 });
+    assert.equal(neutral.type, "controller.neutral.ready", neutral.message);
+    assert.equal(neutral.confirm, 1);
+    await waitFor(
+      desktop,
+      ({ gamepad }) =>
+        gamepad.observed?.buttons === 0 && gamepad.observed?.leftX === 0,
+    );
+    assert.equal(await key(), false);
+    assert.equal((await desktop()).gamepad.slot, slot);
+    send("input", { control: "RB", slot: "press", action: "DOWN" });
+    await waitFor(
+      desktop,
+      ({ gamepad }) => gamepad.observed?.buttons === 0x200,
+    );
+    send("input", { control: "key", slot: "press", action: "DOWN" });
+    await waitFor(key, Boolean);
     const oldRevision = revision;
     const second = await request("profile", {
       profile: { ...profile, id: "native-resync" },

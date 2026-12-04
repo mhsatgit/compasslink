@@ -21,6 +21,7 @@ internal class ControllerTransport(
     onControllerStatus: (Boolean, String) -> Unit,
     onAuthorized: () -> Unit,
     onAuthorizationRejected: () -> Unit,
+    private val onNeutralConfirmed: (Int) -> Unit = {},
 ) {
     private val connector = connector
     private val onLinkStatus = onLinkStatus
@@ -40,7 +41,7 @@ internal class ControllerTransport(
     private class ControllerLink(socket: Socket, protocol: ControllerProtocol) {
         val socket = socket
         val protocol = protocol
-        val digital = ArrayBlockingQueue<ControllerInput>(64)
+        val ordered = OrderedControllerInput()
         val touch = TouchPointerQueue()
         val motionReports = MotionPointerReports()
         val continuous = ContinuousInput()
@@ -50,7 +51,7 @@ internal class ControllerTransport(
         @Volatile var failure: String? = null
 
         fun clearInput() {
-            digital.clear()
+            ordered.clear()
             touch.clear()
             motionReports.clear()
             continuous.clear()
@@ -71,7 +72,7 @@ internal class ControllerTransport(
     private val profileLock = Any()
     private val overflow = AtomicInteger()
     val profileReady: Boolean get() = readyLink.get()?.pending?.request?.let { it === requested.get() } == true
-    val queuedReports: Int get() = readyLink.get()?.let { it.digital.size + it.touch.size } ?: 0
+    val queuedReports: Int get() = readyLink.get()?.let { it.ordered.size + it.touch.size } ?: 0
     val queueOverflows: Int get() = overflow.get()
     @Volatile private var running = true
     private var worker: Thread? = null
@@ -175,7 +176,7 @@ internal class ControllerTransport(
             }
             val pending = link.pending
             if (readyLink.get() === link && pending != null && pending.request === requested.get()) {
-                val event = link.digital.poll()
+                val event = link.ordered.poll(SystemClock.uptimeMillis())
                 if (event != null) {
                     writer.sendLine(link.protocol.input(event, pending.revision))
                     continue
@@ -185,19 +186,20 @@ internal class ControllerTransport(
                 // Keep each sample distinct; flush a group only when Android already delivered a batch.
                 // Give button edges and neutral releases priority over any pending movement.
                 for (index in 0 until 16) {
-                    if (!link.digital.isEmpty() || pending.request !== requested.get()) break
+                    if (!link.ordered.isEmpty || pending.request !== requested.get()) break
                     val pointer = link.touch.poll(uptime) ?: break
                     writer.sendLine(link.protocol.input(pointer, pending.revision), flushNow = false)
                     touchWritten = true
                 }
                 if (touchWritten) writer.flush()
-                if (now >= nextContinuous && link.digital.isEmpty()) {
+                if (now >= nextContinuous && link.ordered.isEmpty) {
                     val updates = link.continuous.drain()
                     var written = false
                     for (update in updates) {
                         if (pending.request !== requested.get()) break
-                        if (update is ControllerInput.Gyroscope && link.digital.any {
-                            it == ControllerInput.Neutral || it is ControllerInput.Gyroscope && it.control == update.control
+                        if (link.ordered.any { it == ControllerInput.Neutral || it is ControllerInput.ConfirmedNeutral }) break
+                        if (update is ControllerInput.Gyroscope && link.ordered.any {
+                            it is ControllerInput.Gyroscope && it.control == update.control
                         }) continue
                         if (update is ControllerInput.Gyroscope && !freshMotion(update.timestampNs, SystemClock.elapsedRealtimeNanos())) continue
                         writer.sendLine(link.protocol.input(update, pending.revision), flushNow = false)
@@ -265,6 +267,13 @@ internal class ControllerTransport(
                             if (reply.optLong("revision") != pending.revision || pending.request !== requested.get()) continue
                             onControllerStatus(false, reply.optString("message", "Controller profile rejected by the PC"))
                         }
+                        "controller.neutral.ready" -> {
+                            val pending = link.pending ?: continue
+                            if (readyLink.get() !== link || pending.request !== requested.get() ||
+                                reply.optLong("revision") != pending.revision) continue
+                            val confirmation = reply.optInt("confirm")
+                            if (confirmation > 0) onNeutralConfirmed(confirmation)
+                        }
                         "controller.error" -> {
                             val wasReady = readyLink.compareAndSet(link, null)
                             link.clearInput()
@@ -316,13 +325,11 @@ internal class ControllerTransport(
         true
     }
 
-    fun sendInput(event: ControllerInput) {
-        val link = synchronized(profileLock) {
-            val current = readyLink.get() ?: return
-            if (current.pending?.request !== requested.get()) return
-            current
-        }
-        if (event == ControllerInput.Neutral) {
+    fun sendInput(event: ControllerInput): Boolean = synchronized(profileLock) {
+        val link = readyLink.get() ?: return@synchronized false
+        if (link.pending?.request !== requested.get()) return@synchronized false
+        val neutral = event == ControllerInput.Neutral || event is ControllerInput.ConfirmedNeutral
+        if (neutral) {
             link.clearInput()
         }
         val release = if (event is ControllerInput.Axis &&
@@ -333,24 +340,27 @@ internal class ControllerTransport(
             link.continuous.discardGyroscope(event.control)
             true
         } else false
+        val ordered = release || neutral || event is ControllerInput.Digital || event is ControllerInput.TouchPointer && event.ordered
         when {
-            event is ControllerInput.Pointer && event.timestampNs > 0 -> {
-                val age = (SystemClock.elapsedRealtimeNanos() - event.timestampNs) / 1_000_000
-                if (age !in 0..80) return
-                val report = link.motionReports.quantize(event, SystemClock.uptimeMillis() - age) ?: return
-                link.touch.offer(report)
-            }
-            event is ControllerInput.TouchPointer -> link.touch.offer(event)
-            release || event is ControllerInput.Digital || event == ControllerInput.Neutral -> if (!link.digital.offer(event)) {
+            ordered -> if (!link.ordered.offer(event)) {
                 // Losing even one transition can leave a native output held.
                 overflow.incrementAndGet()
                 readyLink.compareAndSet(link, null)
                 closeSocket(link.socket)
+                return@synchronized false
             }
+            event is ControllerInput.Pointer && event.timestampNs > 0 -> {
+                val age = (SystemClock.elapsedRealtimeNanos() - event.timestampNs) / 1_000_000
+                if (age !in 0..80) return@synchronized false
+                val report = link.motionReports.quantize(event, SystemClock.uptimeMillis() - age) ?: return@synchronized false
+                link.touch.offer(report)
+            }
+            event is ControllerInput.TouchPointer -> link.touch.offer(event)
             else -> link.continuous.offer(event)
         }
-        if (release || event is ControllerInput.Digital || event == ControllerInput.Neutral || event is ControllerInput.TouchPointer || event is ControllerInput.Pointer)
+        if (ordered || event is ControllerInput.TouchPointer || event is ControllerInput.Pointer)
             link.wake.offer(Unit)
+        true
     }
 
     fun close() {

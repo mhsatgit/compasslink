@@ -165,6 +165,131 @@ function hybridProfile() {
   };
 }
 
+test("drag reports reach Windows between their own mouse down and up", async (t) => {
+  const { phone, engine, state } = await setup(t);
+  const { socket, send, request } = await phone(5);
+  t.after(() => socket.destroy());
+  await request("start", 0, { token, outputMode: "hybrid" });
+  const profile = hybridProfile();
+  profile.controls.push({
+    id: "drag",
+    type: "BUTTON",
+    label: "Drag",
+    bindings: {
+      press: { type: "MOUSE_BUTTON", button: "LEFT" },
+      pointer: { type: "POINTER" },
+    },
+  });
+  assert.equal(
+    (await request("profile", 1, { profile })).type,
+    "controller.profile.ready",
+  );
+  engine.commands.length = 0;
+  const edge = (sequence, control, action) =>
+    send("input", sequence, { revision: 1, control, slot: "press", action });
+  const move = (sequence, dx) =>
+    send("pointer", sequence, { revision: 1, control: "drag", dx, dy: 0 });
+  move(2, 17);
+  edge(3, "drag", "DOWN");
+  edge(4, "fire", "DOWN");
+  move(5, 9);
+  move(6, 8);
+  edge(7, "drag", "UP");
+  move(8, 18);
+  edge(9, "fire", "UP");
+  edge(10, "drag", "DOWN");
+  move(11, 6);
+  await request("heartbeat", 12, { freshMotion: [] });
+  assert.deepEqual(
+    engine.commands.filter((command) => /^(mouse-|move)/.test(command)),
+    [
+      "mouse-down LEFT",
+      "move 9 0",
+      "move 8 0",
+      "mouse-up LEFT",
+      "mouse-down LEFT",
+      "move 6 0",
+    ],
+  );
+  socket.destroy();
+  await waitForState(state, (sample) => !sample.active);
+  assert.equal(engine.commands.at(-1), "reset");
+});
+
+test("emergency neutral waits for both backends, drops interim input and keeps the session", async (t) => {
+  const gamepad = new TestGamepad();
+  const { phone, engine, state } = await setup(t, { gamepad });
+  const { socket, send, request } = await phone(5);
+  t.after(() => socket.destroy());
+  await request("start", 0, { token, outputMode: "hybrid" });
+  assert.equal(
+    (await request("profile", 1, { profile: hybridProfile() })).type,
+    "controller.profile.ready",
+  );
+  const edge = (sequence, control, action) =>
+    send("input", sequence, { revision: 1, control, slot: "press", action });
+  edge(2, "key", "DOWN");
+  edge(3, "key2", "DOWN");
+  edge(4, "fire", "DOWN");
+  edge(5, "shoulder", "DOWN");
+  send("axis", 6, { revision: 1, control: "touch", x: 0.7, y: -0.3 });
+  await request("heartbeat", 7, { freshMotion: ["gyro"] });
+  let startRelease, releaseKeys, releasePad;
+  const observedRequest = new Promise((resolve) => {
+    startRelease = resolve;
+  });
+  const keys = new Promise((resolve) => {
+    releaseKeys = resolve;
+  });
+  const pad = new Promise((resolve) => {
+    releasePad = resolve;
+  });
+  engine.release = () => {
+    startRelease();
+    return keys;
+  };
+  gamepad.neutral = () => pad;
+  let acknowledged = false;
+  const confirmation = request("neutral", 8, { revision: 1, confirm: 1 }).then(
+    (reply) => {
+      acknowledged = true;
+      return reply;
+    },
+  );
+  await observedRequest;
+  releaseKeys(true);
+  edge(9, "key", "DOWN");
+  const clearing = await waitForState(
+    state,
+    (sample) => sample.held.length === 0 && sample.axis === null,
+  );
+  assert.deepEqual(clearing.controller.hybrid.digitalOwners, {});
+  assert.equal(acknowledged, false);
+  assert.equal(
+    engine.commands.filter((command) => command === "down W").length,
+    1,
+  );
+  releasePad();
+  const reply = await confirmation;
+  assert.equal(reply.type, "controller.neutral.ready");
+  assert.equal(reply.confirm, 1);
+  assert.equal(
+    (await request("neutral", 10, { revision: 1, confirm: 2 })).confirm,
+    2,
+  );
+  edge(11, "key", "DOWN");
+  await request("heartbeat", 12, { freshMotion: [] });
+  assert.equal(
+    engine.commands.filter((command) => command === "down W").length,
+    2,
+  );
+  assert.equal((await state()).controller.active, true);
+  engine.release = async () => false;
+  const rejected = await request("neutral", 13, { revision: 1, confirm: 3 });
+  assert.equal(rejected.type, "controller.error");
+  assert.match(rejected.message, /could not be confirmed/);
+});
+
 function universalProfile() {
   const profile = hybridProfile();
   const route = (type, fields, sign = 1) => ({

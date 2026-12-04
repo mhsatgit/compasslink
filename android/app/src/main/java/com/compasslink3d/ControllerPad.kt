@@ -50,6 +50,7 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
 
     protected open fun onPhysicalLayout() = Unit
     protected open fun pressed(id: String, slot: Slot? = null): Boolean = false
+    protected open fun latched(id: String): Boolean = false
     protected open fun gyroscopeStatus(id: String): GyroscopeStatus? = null
     protected open fun axes(id: String) = LayoutPoint(0.0, 0.0)
 
@@ -106,6 +107,15 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(1.5).toFloat()
         canvas.drawRoundRect(rect, radius, radius, paint)
+        if (latched(control.id)) {
+            paint.color = if (savedColors) Color.parseColor(style.text) else CANVAS_TEXT
+            paint.alpha = alpha
+            paint.strokeWidth = dp(2).toFloat()
+            rect.inset(dp(5).toFloat(), dp(5).toFloat())
+            val innerRadius = (radius - dp(5).toFloat()).coerceAtLeast(0f)
+            canvas.drawRoundRect(rect, innerRadius, innerRadius, paint)
+            rect.set(-halfW, -halfH, halfW, halfH)
+        }
         paint.style = Paint.Style.FILL
         val labelColor = if (savedColors) Color.parseColor(style.text) else CANVAS_TEXT
         val unit = minOf(halfW, halfH)
@@ -234,8 +244,12 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     private val haptics = profile.hybrid?.haptics ?: TouchHaptics.OFF
     var onPointerReleased: (String) -> Unit = {}
     var onGyroscopeStatus: (String) -> GyroscopeStatus = { GyroscopeStatus.UNAVAILABLE }
-    private val touch = ControllerTouchEngine(density, send, mode, { feedback(haptics) }, onSwitch) { onPointerReleased(it) }
-    private val hasMouseLook = profile.controls.any { it.style.visible && it.bindings[Slot.POINTER]?.supports(mode) == true }
+    private val touch = ControllerTouchEngine(density, send, mode, { feedback(haptics) }, onSwitch,
+        onLatch = { feedback(haptics) }, onPointerReleased = { onPointerReleased(it) })
+    private val hasMouseLook = profile.controls.any { it.style.visible &&
+        (it.bindings[Slot.POINTER]?.supports(mode) == true || it.mouseDragIn(mode)) }
+    private val switchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val switchFace = Typeface.create("sans-serif-medium", Typeface.BOLD)
     private var ready = false
     private var accessibleFocus = View.NO_ID
     private var accessibleHover = View.NO_ID
@@ -291,6 +305,14 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     override fun onPhysicalLayout() {
         releaseAll()
         touch.controls = physical.filterNot { it.model.gyroscope?.activation == GyroEnable.ALWAYS }
+        touch.modeSwitches = viewport?.let { area ->
+            val centers = physical.map { it.box.center }
+            physical.filter { it.model.buttonActivationIn(mode) && it.model.settings.button.showModeSwitch }
+                .mapNotNull { item ->
+                    val bounds = area.modeSwitch(item.box, density, centers)
+                    if (bounds.width > 0) item to bounds else null
+                }
+        }.orEmpty()
         physical.forEach { accessibilityId(it.model) }
         if (accessibilityControl(accessibleFocus) == null) accessibleFocus = View.NO_ID
         touch.backgroundLook = models.firstOrNull { it.type == ControlType.TOUCH_LOOK && it.style.visible &&
@@ -301,8 +323,33 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
 
     override fun pressed(id: String, slot: Slot?) =
         touch.active(id, slot) || (slot == null && (touch.touched(id) || touch.tiltEnabled(id)))
+    override fun latched(id: String) = touch.latched(id)
     override fun axes(id: String) = touch.value(id)
     override fun gyroscopeStatus(id: String) = models.firstOrNull { it.id == id }?.gyroscope?.let { onGyroscopeStatus(id) }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        for ((item, bounds) in touch.modeSwitches) {
+            val x = bounds.center.x.toFloat()
+            val y = bounds.center.y.toFloat()
+            val w = (bounds.width / 2 - dp(2)).coerceAtLeast(0.0).toFloat()
+            val h = (bounds.height / 2 - dp(6)).coerceAtLeast(0.0).toFloat()
+            val radius = dp(6).toFloat()
+            val activation = touch.activation(item.model)
+            switchPaint.color = if (activation == ButtonActivation.TOGGLE) ACTION_PRESSED else PANEL_COLOR
+            canvas.drawRoundRect(x - w, y - h, x + w, y + h, radius, radius, switchPaint)
+            switchPaint.color = CANVAS_ACCENT
+            switchPaint.style = Paint.Style.STROKE
+            switchPaint.strokeWidth = dp(1).toFloat()
+            canvas.drawRoundRect(x - w, y - h, x + w, y + h, radius, radius, switchPaint)
+            switchPaint.style = Paint.Style.FILL
+            switchPaint.color = CANVAS_TEXT
+            switchPaint.typeface = switchFace
+            switchPaint.textAlign = Paint.Align.CENTER
+            switchPaint.textSize = dp(10).toFloat()
+            canvas.drawText(activation.name, x, y - (switchPaint.ascent() + switchPaint.descent()) / 2, switchPaint)
+        }
+    }
 
     private fun hasClickBinding(control: LayoutControl) = when (control.type) {
         ControlType.TILT -> control.bindings.values.any { it.supports(mode) }
@@ -350,9 +397,21 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     override fun getAccessibilityNodeProvider() = accessibility
 
     private fun accessibilityId(control: LayoutControl) =
-        controlAccessibilityIds.getOrPut(control.id) { controlAccessibilityIds.size + 1 }
+        controlAccessibilityIds.getOrPut(control.id) { (controlAccessibilityIds.size + 1) * 2 }
 
-    private fun accessibilityControl(id: Int) = physical.firstOrNull { accessibilityId(it.model) == id }
+    private fun accessibilitySwitch(id: Int) = if (id > 0 && id % 2 == 1)
+        touch.modeSwitches.firstOrNull { accessibilityId(it.first.model) + 1 == id } else null
+
+    private fun accessibilityControl(id: Int) = if (id > 0 && id % 2 == 1) accessibilitySwitch(id)?.first
+        else physical.firstOrNull { accessibilityId(it.model) == id }
+
+    private fun accessibilityLabel(control: LayoutControl, modeSwitch: Boolean): String {
+        val activation = if (touch.activation(control) == ButtonActivation.TOGGLE) "Toggle" else "Hold"
+        if (modeSwitch) return "${control.displayName} activation mode, $activation"
+        if (touch.activation(control) == ButtonActivation.TOGGLE)
+            return "${control.displayName}, ${if (touch.latched(control.id)) "latched" else "released"}"
+        return gyroscopeStatus(control.id)?.let { "${control.displayName}, ${it.title}" } ?: control.displayName
+    }
 
     private fun announceNode(id: Int, type: Int) {
         val item = accessibilityControl(id) ?: return
@@ -360,16 +419,17 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
             else @Suppress("DEPRECATION") AccessibilityEvent.obtain(type)
         event.setSource(this, id)
         event.packageName = context.packageName
-        event.contentDescription = item.model.displayName
+        event.contentDescription = accessibilityLabel(item.model, id % 2 == 1)
         parent?.requestSendAccessibilityEvent(this, event)
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
         val manager = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
         if (manager?.isTouchExplorationEnabled != true) return super.onHoverEvent(event)
-        val hovered = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) View.NO_ID
-            else physical.lastOrNull { it.contains(LayoutPoint(event.x.toDouble(), event.y.toDouble())) }
-                ?.let { accessibilityId(it.model) } ?: View.NO_ID
+        val point = LayoutPoint(event.x.toDouble(), event.y.toDouble())
+        val hovered = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) View.NO_ID else
+            touch.modeSwitches.lastOrNull { it.second.contains(point, false) }?.let { accessibilityId(it.first.model) + 1 }
+                ?: physical.lastOrNull { it.contains(point) }?.let { accessibilityId(it.model) } ?: View.NO_ID
         if (hovered != accessibleHover) {
             announceNode(accessibleHover, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
             accessibleHover = hovered
@@ -400,8 +460,10 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         removeCallbacks(releaseAccessibility)
         releaseAccessibility.run()
         if (!touch.accessiblePress(item, direction, level, SystemClock.uptimeMillis())) return false
-        accessibleActuation = id
-        postDelayed(releaseAccessibility, 180L)
+        if (touch.activation(item.model) != ButtonActivation.TOGGLE) {
+            accessibleActuation = id
+            postDelayed(releaseAccessibility, 180L)
+        }
         scheduleMotionExpiry()
         invalidate()
         return true
@@ -413,9 +475,12 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
             if (id == HOST_VIEW_ID) return AccessibilityNodeInfo.obtain(this@ControllerPad).also { host ->
                 onInitializeAccessibilityNodeInfo(host)
                 for (item in physical) host.addChild(this@ControllerPad, accessibilityId(item.model))
+                for ((item, _) in touch.modeSwitches) host.addChild(this@ControllerPad, accessibilityId(item.model) + 1)
             }
             val item = accessibilityControl(id) ?: return null
-            val (control, box) = item
+            val control = item.model
+            val switch = accessibilitySwitch(id)?.second
+            val box = switch ?: item.box
             val local = Rect((box.center.x - box.halfX).toInt(), (box.center.y - box.halfY).toInt(),
                 (box.center.x + box.halfX).toInt(), (box.center.y + box.halfY).toInt())
             val location = IntArray(2).also(::getLocationOnScreen)
@@ -425,12 +490,14 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                 packageName = context.packageName
                 val range = control.type == ControlType.TRIGGER || control.type == ControlType.SLIDER
                 val directional = control.type == ControlType.JOYSTICK || control.type == ControlType.DPAD
-                className = if (range) "android.widget.SeekBar" else if (directional) "android.view.View" else "android.widget.Button"
-                contentDescription = gyroscopeStatus(control.id)?.let { "${control.displayName}, ${it.title}" } ?: control.displayName
+                className = if (switch != null) "android.widget.Switch" else if (range) "android.widget.SeekBar"
+                    else if (directional) "android.view.View" else "android.widget.Button"
+                contentDescription = accessibilityLabel(control, switch != null)
                 isVisibleToUser = isShown
                 isEnabled = acceptsInput
-                isCheckable = control.type == ControlType.TILT
-                isChecked = isCheckable && touch.tiltEnabled(control.id)
+                val toggle = touch.activation(control) == ButtonActivation.TOGGLE
+                isCheckable = switch != null || control.type == ControlType.TILT || toggle
+                isChecked = if (switch != null) toggle else touch.tiltEnabled(control.id) || touch.latched(control.id)
                 isFocusable = true
                 isAccessibilityFocused = accessibleFocus == id
                 isClickable = isEnabled && hasClickBinding(control)
@@ -474,15 +541,18 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                     AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED
                 }
                 else -> {
-                    if (!runAccessibleAction(item, action, arguments)) return false
+                    if (accessibilitySwitch(id) != null) {
+                        if (!acceptsInput || action != AccessibilityNodeInfo.ACTION_CLICK || !touch.switchMode(item.model)) return false
+                        invalidate()
+                    } else if (!runAccessibleAction(item, action, arguments)) return false
                     AccessibilityEvent.TYPE_VIEW_CLICKED
                 }
             }
             val event = AccessibilityEvent.obtain(eventType)
             event.setSource(this@ControllerPad, id)
             event.packageName = context.packageName
-            event.className = "android.widget.Button"
-            event.contentDescription = item.model.displayName
+            event.className = if (id % 2 == 1) "android.widget.Switch" else "android.widget.Button"
+            event.contentDescription = accessibilityLabel(item.model, id % 2 == 1)
             parent?.requestSendAccessibilityEvent(this@ControllerPad, event)
             return true
         }

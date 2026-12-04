@@ -35,4 +35,5 @@
         <item quantity="one">%d control</item>
         <item quantity="other">%d controls</item>
     </plurals>
+    <string name="bluetooth_performance_guidance">Bluetooth may be less responsive or consistent for gaming. For smoother control, try Wi-Fi, a mobile hotspot, or USB tethering. USB tethering performed especially well during our testing.</string>
 </resources>

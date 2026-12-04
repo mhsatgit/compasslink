@@ -1,6 +1,7 @@
 package com.compasslink3d
 
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -12,6 +13,42 @@ import java.io.IOException
 import java.io.StringReader
 
 class ControllerProfileTest {
+    @Test fun buttonBehaviorRoundTripsWithoutChangingLegacyDefaultsOrWireVersion() {
+        val button = newControl(ControlType.BUTTON).copy(bindings = mapOf(Slot.PRESS to Binding(BindingType.MOUSE_BUTTON, "RIGHT")))
+        val legacy = ControllerProfile("phase-one", "Mouse layout", 1, 1, controls = listOf(button))
+        assertEquals(ButtonBehavior(), codec.decode(codec.encode(legacy)).controls.single().settings.button)
+        val behavior = ButtonBehavior(ButtonActivation.TOGGLE, true, true, .65, true)
+        val profile = legacy.copy(controls = listOf(button.copy(settings = button.settings.copy(button = behavior, invertX = true))))
+        val json = codec.encode(profile)
+        val encodedControl = json.getJSONArray("controls").getJSONObject(0)
+        assertFalse(encodedControl.getJSONObject("bindings").has("pointer"))
+        assertEquals(3, json.getInt("schemaVersion"))
+        assertEquals(profile, codec.decode(json))
+        assertEquals(profile.controls, codec.decode(codec.encode(profile.duplicate("Duplicate"))).controls)
+        val bundle = ProfileBundle.export(profile, listOf(profile))
+        assertEquals(profile, ProfileBundle.decode(bundle.encode(codec), codec).members.single())
+        assertTrue(profile.descriptor().getJSONArray("controls").getJSONObject(0).getJSONObject("bindings").has("pointer"))
+        assertFalse(profile.descriptor(OutputMode.GAMEPAD).getJSONArray("controls").getJSONObject(0).getJSONObject("bindings").has("pointer"))
+        val settings = encodedControl.getJSONObject("settings").getJSONObject("buttonBehavior")
+        settings.put("dragSensitivity", 9)
+        assertThrows(IllegalArgumentException::class.java) { codec.decode(json) }
+        settings.put("dragSensitivity", .65).put("activation", "INVALID")
+        assertThrows(IllegalArgumentException::class.java) { codec.decode(json) }
+        settings.put("activation", "TOGGLE")
+        encodedControl.getJSONObject("bindings").put("press", Binding(BindingType.KEYBOARD, "CAPSLOCK").encode())
+        val caps = codec.decode(json).controls.single()
+        assertEquals("CAPSLOCK", caps.bindings[Slot.PRESS]?.target)
+        assertEquals("Caps Lock", caps.bindings[Slot.PRESS]?.description)
+        assertFalse(caps.supportsButtonActivation)
+        assertEquals(ButtonBehavior(), caps.settings.button)
+        val protocol = ControllerProtocol("token", OutputMode.HYBRID)
+        val frame = JSONObject(protocol.input(ControllerInput.ConfirmedNeutral(2), 4))
+        assertEquals("controller.neutral", frame.getString("type"))
+        assertEquals(5, frame.getInt("version"))
+        assertEquals(4, frame.getLong("revision"))
+        assertEquals(2, frame.getInt("confirm"))
+    }
+
     private fun switchProfile(id: String, target: String): ControllerProfile {
         val control = newControl(ControlType.PROFILE_SWITCH)
         return ControllerProfile(id, id, 10, 20, controls = listOf(control),

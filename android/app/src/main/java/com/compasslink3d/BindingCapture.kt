@@ -135,6 +135,7 @@ private fun KeyEvent.capturedKeyboard(keys: Set<String>): Binding? {
     val key = when (name) {
         "EQUALS" -> "EQUALS"
         "DEL" -> "BACKSPACE"
+        "CAPS_LOCK" -> "CAPSLOCK"
         "FORWARD_DEL" -> "DELETE"
         "GRAVE" -> "BACKTICK"
         "APOSTROPHE" -> "QUOTE"

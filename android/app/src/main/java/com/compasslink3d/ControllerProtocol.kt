@@ -55,6 +55,8 @@ internal class ControllerProtocol(private val token: String, private val mode: O
             else put("active", true).put("levels", JSONArray(event.levels)).put("travel", JSONArray(event.travel))
         }
         ControllerInput.Neutral -> packet("controller.neutral", ++sequence).apply { if (version == 5) put("revision", revision) }
+        is ControllerInput.ConfirmedNeutral -> packet("controller.neutral", ++sequence)
+            .put("revision", revision).put("confirm", event.request)
     }.toString()
 
     fun accepts(response: JSONObject) =
@@ -65,6 +67,43 @@ internal class ControllerProtocol(private val token: String, private val mode: O
 
     private fun packet(type: String, sequence: Long) = JSONObject()
         .put("version", version).put("type", type).put("sessionId", sessionId).put("sequence", sequence)
+}
+
+/** Keep drag reports between their press and release, reserving space for digital edges. */
+internal class OrderedControllerInput {
+    private val pending = ArrayDeque<ControllerInput>()
+    private var reports = 0
+    val size: Int @Synchronized get() = pending.size
+    val isEmpty: Boolean @Synchronized get() = pending.isEmpty()
+
+    @Synchronized
+    fun offer(event: ControllerInput): Boolean {
+        if (event is ControllerInput.TouchPointer) {
+            if (reports == 48) return true
+            reports++
+        } else if (pending.size - reports == 64) return false
+        pending.addLast(event)
+        return true
+    }
+
+    @Synchronized
+    fun poll(now: Long): ControllerInput? {
+        while (true) {
+            val event = pending.removeFirstOrNull() ?: return null
+            if (event !is ControllerInput.TouchPointer) return event
+            reports--
+            if (now - event.sampledAt <= 80) return event
+        }
+    }
+
+    @Synchronized
+    fun any(predicate: (ControllerInput) -> Boolean) = pending.any(predicate)
+
+    @Synchronized
+    fun clear() {
+        pending.clear()
+        reports = 0
+    }
 }
 
 /** Keeps analog updates bounded without discarding partial mouse pixels or wheel steps. */

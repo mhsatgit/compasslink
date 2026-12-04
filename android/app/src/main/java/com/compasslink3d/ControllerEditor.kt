@@ -452,14 +452,19 @@ internal class ControllerEditor(
             return
         }
         val switch = control.type == ControlType.PROFILE_SWITCH
+        val behaviorLabel = when {
+            control.supportsButtonActivation -> listOf("Button behavior")
+            !switch && control.type !in listOf(ControlType.BUTTON, ControlType.DPAD) -> listOf("Control behavior")
+            else -> emptyList()
+        }
         val options = listOf("Position and size", "Appearance", if (switch) "Switch target" else "Input bindings") +
-            if (switch || control.type in listOf(ControlType.BUTTON, ControlType.DPAD)) emptyList() else listOf("Control behavior")
+            behaviorLabel
         context.choose(control.displayName, options) { choice ->
             when (choice) {
                 0 -> geometry(control)
                 1 -> appearance(control)
                 2 -> if (switch) switchTarget(control) else bindings(control)
-                3 -> behavior(control)
+                3 -> if (control.type == ControlType.BUTTON) buttonBehavior(control) else behavior(control)
             }
         }
     }
@@ -584,6 +589,40 @@ internal class ControllerEditor(
         form.show("${control.type.title} behavior") { commit(replacing(control.copy(settings = read()))) }
     }
 
+    private fun buttonBehavior(control: LayoutControl) {
+        val form = ControllerForm(context) { properties(control) }
+        val previous = control.settings
+        val button = previous.button
+        val activation = form.choice("Default activation mode", ButtonActivation.entries, button.activation) {
+            if (it == ButtonActivation.HOLD) "Hold" else "Toggle"
+        }
+        form.note("Hold presses while your finger is down. Toggle holds the input between taps.")
+        val showSwitch = form.flag("Show mini mode switch during Play", button.showModeSwitch)
+        form.note("The switch changes the mode for the current Play session. Hide it to use the saved mode throughout Play.")
+        val haptics = form.whenVisible({ activation() == ButtonActivation.TOGGLE || showSwitch.isChecked }) {
+            form.flag("Vibrate when latching or unlatching", button.latchHaptics).also {
+                form.note("Uses the Touch haptics level in Profile options.")
+            }
+        }
+        val drag = if (control.supportsMouseDrag) form.flag("Move cursor while pressing", button.dragMouse) else null
+        val sensitivity = drag?.let {
+            form.whenVisible({ it.isChecked }) { form.number("Drag cursor sensitivity (0.05–8)", button.dragSensitivity) }
+        }
+        val invertX = drag?.let { form.whenVisible({ it.isChecked }) { form.flag("Invert horizontal drag", previous.invertX) } }
+        val invertY = drag?.let { form.whenVisible({ it.isChecked }) { form.flag("Invert vertical drag", previous.invertY) } }
+        form.show("Button behavior") {
+            val enabled = drag?.isChecked == true
+            val updated = previous.copy(
+                button = ButtonBehavior(activation(), showSwitch.isChecked, enabled,
+                    if (enabled) requireNotNull(sensitivity).readNumber(.05, 8.0) else button.dragSensitivity,
+                    haptics.isChecked),
+                invertX = invertX?.isChecked ?: previous.invertX,
+                invertY = invertY?.isChecked ?: previous.invertY,
+            )
+            commit(replacing(control.copy(settings = updated)))
+        }
+    }
+
     private fun bindings(control: LayoutControl) {
         val slots = control.type.slots
         context.choose("Input bindings", slots.map {
@@ -597,7 +636,7 @@ internal class ControllerEditor(
     private fun binding(control: LayoutControl, slot: Slot) {
         fun set(binding: Binding?) {
             val next = if (binding == null) control.bindings - slot else control.bindings + (slot to binding)
-            commit(replacing(control.copy(bindings = next)))
+            commit(replacing(control.copy(bindings = next).normalizeButtonBehavior()))
         }
         val options = when (slot) {
             Slot.POINTER -> listOf("Mouse movement")
@@ -629,12 +668,12 @@ internal class ControllerEditor(
     }
 
     private fun chooseKeyboardBinding(control: LayoutControl, slot: Slot, apply: (Binding) -> Unit) {
-        context.choose("Keyboard key", keys, onBack = { binding(control, slot) }) { index ->
+        context.choose("Keyboard key", keys.map(::keyboardKeyLabel), onBack = { binding(control, slot) }) { index ->
             val key = keys[index]
             val form = ControllerForm(context) { chooseKeyboardBinding(control, slot, apply) }
             val previous = control.bindings[slot]?.modifiers.orEmpty()
             val modifiers = MODIFIERS.filterNot { it == key }.associateWith { form.flag(it, it in previous) }
-            form.show("Modifiers for $key") {
+            form.show("Modifiers for ${keyboardKeyLabel(key)}") {
                 apply(Binding(BindingType.KEYBOARD, key, modifiers.filterValues { it.isChecked }.keys.toList()))
             }
         }

@@ -6,6 +6,136 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ControllerTouchTest {
+    @Test fun toggleUsesOneIntentionalTapAndResetsRuntimeMode() {
+        val events = mutableListOf<ControllerInput>()
+        var feedback = 0
+        val touch = ControllerTouchEngine(2.0, events::add, onLatch = { feedback++ })
+        val control = newControl(ControlType.BUTTON).copy(settings = ControlSettings(
+            button = ButtonBehavior(ButtonActivation.TOGGLE, showModeSwitch = true, latchHaptics = true)))
+        val center = LayoutPoint(120.0, 120.0)
+        val item = PhysicalControl(control, ControlBox(center, 100.0, 100.0, 0.0))
+        val switch = LayoutPoint(165.0, 65.0)
+        touch.controls = listOf(item)
+        touch.modeSwitches = listOf(item to ControlBox(switch, 50.0, 30.0, 0.0))
+
+        touch.down(1, center, 0)
+        touch.down(2, center, 1)
+        touch.up(2, center, 2, false)
+        assertTrue(events.isEmpty())
+        touch.up(1, center, 3, false)
+        assertTrue(touch.latched(control.id))
+        touch.down(1, center, 4)
+        touch.up(1, center, 5, true)
+        touch.down(1, center, 6)
+        touch.move(1, switch, 7)
+        touch.up(1, center, 8, false)
+        touch.down(3, switch, 9)
+        touch.move(3, center, 10)
+        touch.up(3, switch, 11, false)
+        assertEquals(ButtonActivation.TOGGLE, touch.activation(control))
+        assertTrue(touch.latched(control.id))
+        assertEquals(1, feedback)
+
+        touch.down(1, center, 12)
+        touch.down(3, switch, 13)
+        touch.up(3, switch, 14, false)
+        touch.up(1, center, 15, false)
+        assertEquals(ButtonActivation.HOLD, touch.activation(control))
+        assertFalse(touch.latched(control.id))
+        assertEquals(listOf(true, false), events.filterIsInstance<ControllerInput.Digital>().map { it.down })
+        assertEquals(2, feedback)
+        touch.clear(notify = true)
+        assertEquals(ControllerInput.Neutral, events.last())
+        assertEquals(ButtonActivation.TOGGLE, touch.activation(control))
+        assertFalse(touch.latched(control.id))
+        val hidden = item.copy(model = control.copy(settings = control.settings.copy(
+            button = ButtonBehavior(ButtonActivation.TOGGLE))))
+        assertFalse(touch.switchMode(hidden.model))
+        repeat(2) { assertTrue(touch.accessiblePress(hidden, null, null, 20L + it)) }
+        assertEquals(listOf(true, false, true, false), events.filterIsInstance<ControllerInput.Digital>().map { it.down })
+        assertEquals(2, feedback)
+    }
+
+    @Test fun mouseDragHoldsOriginalButtonAndKeepsFinalReportAheadOfRelease() {
+        for ((mouse, activation) in listOf("LEFT" to ButtonActivation.HOLD, "RIGHT" to ButtonActivation.TOGGLE)) {
+            val events = mutableListOf<ControllerInput>()
+            val touch = ControllerTouchEngine(1.0, events::add, OutputMode.HYBRID)
+            val model = newControl(ControlType.BUTTON).copy(bindings = mapOf(Slot.PRESS to Binding(BindingType.MOUSE_BUTTON, mouse)),
+                settings = ControlSettings(sensitivity = 8.0, invertY = true, button = ButtonBehavior(activation, dragMouse = true, dragSensitivity = .5)))
+            val jump = newControl(ControlType.BUTTON).copy(bindings = mapOf(Slot.PRESS to Binding(BindingType.GAMEPAD, "A")))
+            val start = LayoutPoint(80.0, 80.0)
+            val across = LayoutPoint(140.0, 80.0)
+            touch.controls = listOf(PhysicalControl(model, ControlBox(start, 48.0, 48.0, 0.0)),
+                PhysicalControl(jump, ControlBox(across, 48.0, 48.0, 0.0)))
+            if (activation == ButtonActivation.TOGGLE) {
+                touch.down(1, start, 0)
+                touch.up(1, start, 1, false)
+                assertTrue(touch.latched(model.id))
+            }
+            touch.down(1, start, 10)
+            touch.move(1, start + LayoutPoint(10.0, 2.0), 60)
+            assertEquals(ControllerInput.TouchPointer(model.id, 5, -1, 60, ordered = true), events.last())
+            touch.down(2, across, 61)
+            touch.move(1, across, 120)
+            touch.up(1, across + LayoutPoint(2.0, 0.0), 120, false)
+            if (activation == ButtonActivation.TOGGLE) {
+                assertTrue(touch.latched(model.id))
+                touch.down(1, start, 125)
+                touch.up(1, start, 126, false)
+                assertFalse(touch.latched(model.id))
+            }
+            assertEquals(ControllerInput.Digital(model.id, Slot.PRESS, true), events.first())
+            assertTrue(events[events.lastIndex - 1] is ControllerInput.TouchPointer)
+            assertEquals(ControllerInput.Digital(model.id, Slot.PRESS, false), events.last())
+            touch.up(2, across, 200, false)
+            assertEquals(listOf(true, false), events.filterIsInstance<ControllerInput.Digital>().filter { it.control == jump.id }.map { it.down })
+            if (activation == ButtonActivation.TOGGLE) {
+                events.clear()
+                touch.down(1, start, 201)
+                touch.up(1, across, 250, false)
+                assertEquals(listOf(true, false), events.filterIsInstance<ControllerInput.Digital>().map { it.down })
+                assertFalse(touch.latched(model.id))
+            }
+        }
+    }
+
+    @Test fun dragOrderingReservesSpaceForReleaseAndDropsExpiredOrNeutralizedMotion() {
+        val queue = OrderedControllerInput()
+        val down = ControllerInput.Digital("drag", Slot.PRESS, true)
+        val move = ControllerInput.TouchPointer("drag", 1, 1, 10, ordered = true)
+        val up = down.copy(down = false)
+        queue.offer(down)
+        queue.offer(move)
+        queue.offer(up)
+        assertEquals(listOf(down, move, up), List(3) { queue.poll(20) })
+        queue.offer(down)
+        repeat(80) { queue.offer(move) }
+        assertEquals(49, queue.size)
+        assertTrue(queue.offer(up))
+        assertEquals(down, queue.poll(100))
+        assertEquals(up, queue.poll(100))
+        queue.offer(move)
+        queue.clear()
+        queue.offer(ControllerInput.ConfirmedNeutral(1))
+        assertEquals(ControllerInput.ConfirmedNeutral(1), queue.poll(20))
+        assertTrue(queue.isEmpty)
+    }
+
+    @Test fun miniSwitchFitsAllEdgesAndPreservesMainHitOnSmallRotatedButtons() {
+        for ((width, height) in listOf(320 to 560, 560 to 320)) {
+            val area = ControllerViewport(width, height, 48.0)
+            for (x in listOf(0.0, .5, 1.0)) for (y in listOf(0.0, 1.0)) for (angle in listOf(0.0, 35.0, 90.0, 180.0)) {
+                val button = newControl(ControlType.BUTTON).copy(geometry = ControlGeometry(x, y, .01, .01, angle))
+                val box = area.box(button)
+                val switch = area.modeSwitch(box, 1.0, listOf(box.center))
+                assertEquals(56.0, switch.width, 0.0)
+                assertFalse(switch.contains(box.center, false))
+                assertTrue(switch.center.x - switch.halfX >= 0 && switch.center.x + switch.halfX <= width)
+                assertTrue(switch.center.y - switch.halfY >= 0 && switch.center.y + switch.halfY <= height)
+            }
+        }
+    }
+
     @Test fun accessibleDirectionSharesDigitalOwnershipAndAnalogPulseReleases() {
         val events = mutableListOf<ControllerInput>()
         val touch = ControllerTouchEngine(1.0, events::add, OutputMode.HYBRID)

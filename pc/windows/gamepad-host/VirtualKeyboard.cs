@@ -82,7 +82,7 @@ internal sealed class VirtualKeyboard : IDisposable
         >= 0x31 and <= 0x39 => (HMKey)((int)HMKey.D1 + key - 0x31),
         >= 0x70 and <= 0x7B => (HMKey)((int)HMKey.F1 + key - 0x70),
         0x30 => HMKey.D0,
-        0x08 => HMKey.Backspace, 0x09 => HMKey.Tab, 0x0D => HMKey.Enter,
+        0x08 => HMKey.Backspace, 0x09 => HMKey.Tab, 0x0D => HMKey.Enter, 0x14 => HMKey.CapsLock,
         0x1B => HMKey.Escape, 0x20 => HMKey.Space, 0x21 => HMKey.PageUp,
         0x22 => HMKey.PageDown, 0x23 => HMKey.End, 0x24 => HMKey.Home,
         0x25 => HMKey.Left, 0x26 => HMKey.Up, 0x27 => HMKey.Right, 0x28 => HMKey.Down,

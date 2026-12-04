@@ -81,6 +81,7 @@ internal class ConnectScreen(
                 builderButton("Connection help") { help() },
                 builderButton("Diagnostics", click = diagnostics),
             ))
+            section(hint(getString(R.string.bluetooth_performance_guidance)))
             setPadding(0, 0, 0, px(12))
         }
     }
@@ -225,7 +226,7 @@ internal class ConnectScreen(
     }
 
     private fun help(): Unit = with(context) {
-        choose("Connection help", listOf("Same Wi-Fi or Ethernet", "Mobile hotspot", "USB tethering")) { choice ->
+        choose("Connection help", listOf("Same Wi-Fi or Ethernet", "Mobile hotspot", "USB tethering", "Bluetooth performance")) { choice ->
             when (choice) {
                 0 -> information("Same Wi-Fi or Ethernet", "Connect the PC and phone to the same local network. The PC can use Ethernet. Enable local connections in the PC dashboard. If a guest network blocks discovery, try the pairing QR code, or use a trusted network that allows device-to-device connections.")
                 1 -> information("Mobile hotspot", "Connect the phone to the PC hotspot, or connect the PC to the Android hotspot. If discovery is unavailable, use the pairing QR code. Some devices or carriers restrict tethering.")
@@ -235,6 +236,7 @@ internal class ConnectScreen(
                         val actions = listOf("android.settings.TETHER_SETTINGS", Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS)
                         actions.firstOrNull { runCatching { startActivity(Intent(it)) }.isSuccess }
                     }.create().apply { escapeDismisses(); show() }
+                3 -> information("Bluetooth performance", getString(R.string.bluetooth_performance_guidance))
             }
         }
     }

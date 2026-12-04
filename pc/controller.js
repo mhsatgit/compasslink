@@ -74,8 +74,16 @@ function validPacket(packet) {
       );
   }
   if (packet.version < 2) return false;
-  if (oneOf(packet.type, ["controller.profile", "controller.neutral"]))
-    return true;
+  if (packet.type === "controller.profile") return true;
+  if (packet.type === "controller.neutral")
+    return (
+      packet.confirm === undefined ||
+      (packet.version >= 3 &&
+        Number.isSafeInteger(packet.confirm) &&
+        packet.confirm > 0 &&
+        Number.isSafeInteger(packet.revision) &&
+        packet.revision > 0)
+    );
   if (
     typeof packet.control !== "string" ||
     !ID.test(packet.control) ||
@@ -275,14 +283,19 @@ function createController({
     });
   }
 
-  function reset(session) {
+  function clearOutputs(session) {
     clearMotion(session);
     session.lastMotions.clear();
+    session.lastAxis = null;
     session.held.clear();
     session.owners.clear();
     clearTimeout(session.reportTimer);
     session.reportTimer = null;
     session.gamepad?.reset();
+  }
+
+  function reset(session) {
+    clearOutputs(session);
     const releasedKeys =
       !session.keyboard || (engine.send("reset") && engine.send("alive"));
     const releasedPad =
@@ -290,6 +303,38 @@ function createController({
       !gamepad?.ready ||
       gamepad.submit(session.gamepad.snapshot());
     return releasedKeys && releasedPad;
+  }
+
+  async function confirmNeutral(session, packet) {
+    session.neutralRequest = packet;
+    clearOutputs(session);
+    const current = () =>
+      active === session && session.neutralRequest === packet;
+    try {
+      if (session.keyboard)
+        keyboardRelease = engine.release?.() ?? Promise.resolve(false);
+      const [keysReleased] = await Promise.all([
+        session.keyboard ? keyboardRelease : true,
+        session.gamepad
+          ? (gamepad?.neutral?.() ??
+            Promise.reject(
+              new Error("Windows gamepad release cannot be confirmed."),
+            ))
+          : undefined,
+      ]);
+      if (!current()) return;
+      if (!keysReleased || (session.keyboard && !engine.send("alive")))
+        throw new Error(
+          `Windows keyboard and mouse release could not be confirmed. ${engine.message}`,
+        );
+      session.neutralRequest = null;
+      reply(session.socket, session, "controller.neutral.ready", {
+        confirm: packet.confirm,
+        revision: packet.revision,
+      });
+    } catch (error) {
+      if (current()) finish(error.message, true);
+    }
   }
 
   function clearMotion(session) {
@@ -321,6 +366,7 @@ function createController({
   }
 
   function synchronize(session, packet) {
+    session.neutralRequest = null;
     session.profile = null;
     session.revision = 0;
     session.lastAxis = null;
@@ -577,8 +623,18 @@ function createController({
     const pointer = packet.type === "controller.pointer";
     const binding = control.bindings.get(pointer ? "pointer" : "wheel");
     if (binding?.type !== (pointer ? "POINTER" : "WHEEL")) return false;
+    // The specific drag control must still own its press when its report arrives.
+    if (
+      pointer &&
+      control.type === "BUTTON" &&
+      !session.held.has(`${control.id}:press`)
+    )
+      return false;
     const now = performance.now();
-    const touchPointer = pointer && session.version === 5 && !control.mapping;
+    const touchPointer =
+      pointer &&
+      !control.mapping &&
+      (session.version === 5 || control.type === "BUTTON");
     const budget = touchPointer
       ? session.touchPointerBudget
       : session.continuousBudget;
@@ -852,18 +908,20 @@ function createController({
         synchronize(session, packet);
         return;
       case "controller.motion":
-        if (!receiveGyroscope(session, packet)) dropped++;
+        if (session.neutralRequest || !receiveGyroscope(session, packet))
+          dropped++;
         return;
       case "controller.neutral":
-        session.lastAxis = null;
-        if (session.version === 5) {
+        if (session.version === 5 || packet.confirm !== undefined) {
           // A queued neutral after a profile frame must never revive that old revision.
           if (packet.revision !== session.revision || !session.profile) {
             dropped++;
             return;
           }
         }
-        if (!reset(session)) finish(backendError(session), true);
+        if (session.neutralRequest) return;
+        if (packet.confirm !== undefined) void confirmNeutral(session, packet);
+        else if (!reset(session)) finish(backendError(session), true);
         return;
       case "controller.key":
         hold(
@@ -880,6 +938,7 @@ function createController({
         return;
     }
     const control =
+      !session.neutralRequest &&
       packet.revision === session.revision &&
       session.profile?.controls.get(packet.control);
     if (!control) {

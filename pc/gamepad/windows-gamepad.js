@@ -2,6 +2,7 @@ const net = require("node:net");
 const { EventEmitter } = require("node:events");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
+const { GamepadState } = require("./gamepad-state");
 
 const BUTTONS = {
   A: 0x1000,
@@ -282,7 +283,11 @@ class WindowsGamepad extends EventEmitter {
               settled = true;
               resolve();
             } else if (packet?.type === "neutral" && link.ready) {
-              link.neutral?.();
+              if (link.neutral) {
+                this.commanded = new GamepadState().snapshot();
+                link.lastReport = encodeReport(this.commanded);
+                link.neutral();
+              }
             } else if (
               packet?.type === "observed" &&
               link.ready &&

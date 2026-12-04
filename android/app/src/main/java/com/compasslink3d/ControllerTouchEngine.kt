@@ -6,7 +6,7 @@ internal sealed interface ControllerInput {
     data class Digital(val control: String, val slot: Slot, val down: Boolean) : ControllerInput
     data class Axis(val control: String, val value: LayoutPoint) : ControllerInput
     data class Pointer(val control: String, val delta: LayoutPoint, val timestampNs: Long = 0) : ControllerInput
-    data class TouchPointer(val control: String, val dx: Int, val dy: Int, val sampledAt: Long) : ControllerInput
+    data class TouchPointer(val control: String, val dx: Int, val dy: Int, val sampledAt: Long, val ordered: Boolean = false) : ControllerInput
     data class Wheel(val control: String, val ticks: Double) : ControllerInput
     data class Gyroscope(
         val control: String,
@@ -15,6 +15,7 @@ internal sealed interface ControllerInput {
         val timestampNs: Long = 0,
     ) : ControllerInput
     data object Neutral : ControllerInput
+    data class ConfirmedNeutral(val request: Int) : ControllerInput
 }
 
 internal data class PhysicalControl(val model: LayoutControl, val box: ControlBox) {
@@ -33,6 +34,7 @@ internal class ControllerTouchEngine(
     private val mode: OutputMode = OutputMode.KEYBOARD,
     private val onPress: () -> Unit = {},
     private val onSwitch: (String) -> Unit = {},
+    private val onLatch: () -> Unit = {},
     private val onPointerReleased: (String) -> Unit = {},
 ) {
     private data class Contact(
@@ -47,12 +49,21 @@ internal class ControllerTouchEngine(
         var traveled: Double = 0.0,
         var value: Double? = null,
         var slots: Set<Slot> = emptySet(),
+        val buttonActivation: ButtonActivation? = null,
+        var dragged: Boolean = false,
+        var tapAllowed: Boolean = true,
     )
+
+    private data class SwitchContact(val control: PhysicalControl, val bounds: ControlBox, val start: LayoutPoint, var moved: Boolean = false)
 
     var controls: List<PhysicalControl> = emptyList()
     var backgroundLook: PhysicalControl? = null
+    var modeSwitches: List<Pair<PhysicalControl, ControlBox>> = emptyList()
     private val contacts = mutableMapOf<Int, Contact>()
+    private val switchContacts = mutableMapOf<Int, SwitchContact>()
     private val owners = mutableMapOf<Pair<String, Slot>, Int>()
+    private val latched = mutableSetOf<String>()
+    private val modes = mutableMapOf<String, ButtonActivation>()
     private val vectors = mutableMapOf<String, LayoutPoint>()
     private val steering = TiltSteering()
     private var tiltControl: LayoutControl? = null
@@ -65,15 +76,54 @@ internal class ControllerTouchEngine(
     fun touched(id: String) = contacts.values.any { it.target?.model?.id == id }
     fun tiltEnabled(id: String) = tiltControl?.id == id
     fun tracksPointer(id: Int) = contacts[id]?.pointer != null
+    fun latched(id: String) = id in latched
+    fun activation(control: LayoutControl) = if (control.buttonActivationIn(mode))
+        modes[control.id] ?: control.settings.button.activation else ButtonActivation.HOLD
+
+    fun switchMode(control: LayoutControl): Boolean {
+        if (!control.buttonActivationIn(mode) || !control.settings.button.showModeSwitch) return false
+        val next = if (activation(control) == ButtonActivation.HOLD) ButtonActivation.TOGGLE else ButtonActivation.HOLD
+        modes[control.id] = next
+        for (contact in contacts.values) {
+            if (contact.target?.model?.id == control.id) contact.tapAllowed = false
+        }
+        if (next == ButtonActivation.HOLD && latched.remove(control.id)) {
+            changeOwner(control, Slot.PRESS, false)
+            if (control.settings.button.latchHaptics) onLatch()
+        }
+        return true
+    }
+
+    private fun toggleLatch(control: LayoutControl) {
+        val down = !latched.remove(control.id)
+        if (down) latched.add(control.id)
+        changeOwner(control, Slot.PRESS, down)
+        if (control.settings.button.latchHaptics) onLatch()
+    }
 
     fun down(id: Int, point: LayoutPoint, time: Long) {
-        if (contacts.containsKey(id)) return
+        if (contacts.containsKey(id) || switchContacts.containsKey(id)) return
+        modeSwitches.lastOrNull { it.second.contains(point, false) }?.let { (control, bounds) ->
+            if (switchContacts.values.none { it.control == control }) switchContacts[id] = SwitchContact(control, bounds, point)
+            return
+        }
         val hit = hit(point)
         val target = hit ?: backgroundLook ?: controls.lastOrNull { isLookPad(it.model) }
             ?: controls.lastOrNull { hasRightStick(it.model) } ?: return
         if (target.model.type.capturesDrag && touched(target.model.id)) return
         val isBackground = target === backgroundLook
         val model = target.model
+        val activation = activation(model)
+        val drag = model.mouseDragIn(mode)
+        if (drag || activation == ButtonActivation.TOGGLE) {
+            if (touched(model.id)) return
+            val pointer = if (drag) TouchPointer(model, density, point, time,
+                sensitivity = model.settings.button.dragSensitivity, ordered = true) else null
+            val contact = Contact(target, point, time, false, true, pointer, buttonActivation = activation)
+            contacts[id] = contact
+            if (activation == ButtonActivation.HOLD) changeSlots(contact, setOf(Slot.PRESS))
+            return
+        }
         val pointer = if ((hit != null || isBackground) && model.bindings[Slot.POINTER]?.supports(mode) == true)
             TouchPointer(model, density, point, time) else null
         val contact = Contact(target, point, time, !isBackground && (hit == null || isLookPad(model)), hit != null, pointer)
@@ -82,9 +132,18 @@ internal class ControllerTouchEngine(
     }
 
     fun move(id: Int, point: LayoutPoint, time: Long? = null) {
+        switchContacts[id]?.let {
+            if ((point - it.start).length > tapSlop || !it.bounds.contains(point, false)) it.moved = true
+            return
+        }
         val contact = contacts[id] ?: return
+        if (contact.buttonActivation != null) {
+            updateButton(contact, point, time ?: contact.previousAt + 16)
+            return
+        }
         if (contact.target?.model?.type?.capturesDrag != true) {
-            val next = hit(point)?.takeUnless { it.model.type.capturesDrag }
+            val next = hit(point)?.takeUnless { item -> item.model.type.capturesDrag ||
+                item != contact.target && (activation(item.model) == ButtonActivation.TOGGLE || item.model.mouseDragIn(mode)) }
             if (next != contact.target) {
                 changeSlots(contact, emptySet())
                 contact.target = next
@@ -94,8 +153,22 @@ internal class ControllerTouchEngine(
     }
 
     fun up(id: Int, point: LayoutPoint, time: Long, canceled: Boolean) {
+        switchContacts.remove(id)?.let {
+            if (!canceled && !it.moved && (point - it.start).length <= tapSlop && it.bounds.contains(point, false))
+                switchMode(it.control.model)
+            return
+        }
         val contact = contacts.remove(id) ?: return
         val target = contact.target?.model ?: return
+        if (contact.buttonActivation != null) {
+            if (!canceled) {
+                updateButton(contact, point, time, minimumElapsed = true)
+                if (contact.buttonActivation == ButtonActivation.TOGGLE && contact.tapAllowed && !contact.dragged &&
+                    contact.target?.contains(point) == true) toggleLatch(target)
+            }
+            changeSlots(contact, emptySet())
+            return
+        }
         if (target.type == ControlType.TILT) {
             if (!canceled && contact.target?.contains(point) == true) toggleTilt(target)
             return
@@ -117,7 +190,10 @@ internal class ControllerTouchEngine(
 
     fun clear(notify: Boolean) {
         contacts.clear()
+        switchContacts.clear()
         owners.clear()
+        modes.clear()
+        latched.clear()
         vectors.clear()
         tiltControl = null
         tiltExpires = null
@@ -139,6 +215,10 @@ internal class ControllerTouchEngine(
         }
         val slot = if (control.type == ControlType.TOUCHPAD) Slot.TAP else Slot.PRESS
         val binding = control.bindings[slot] ?: return
+        if (activation(control) == ButtonActivation.TOGGLE) {
+            if (!touched(control.id)) toggleLatch(control)
+            return
+        }
         if (!binding.supports(mode) || active(control.id, slot)) return
         emit(ControllerInput.Digital(control.id, slot, true))
         emit(ControllerInput.Digital(control.id, slot, false))
@@ -147,6 +227,11 @@ internal class ControllerTouchEngine(
 
     fun accessiblePress(target: PhysicalControl, direction: Slot?, progress: Double?, time: Long): Boolean {
         val model = target.model
+        if (activation(model) == ButtonActivation.TOGGLE) {
+            if (touched(model.id)) return false
+            toggleLatch(model)
+            return true
+        }
         if (model.type in listOf(ControlType.TOUCHPAD, ControlType.TILT, ControlType.PROFILE_SWITCH)) {
             click(model)
             return true
@@ -222,6 +307,21 @@ internal class ControllerTouchEngine(
         mode != OutputMode.KEYBOARD && control.bindings[Slot.AXIS]?.target == "RIGHT_STICK"
 
     private fun isLookPad(control: LayoutControl) = control.type == ControlType.TOUCHPAD && hasRightStick(control)
+
+    private val tapSlop get() = 8 * density
+
+    private fun updateButton(contact: Contact, point: LayoutPoint, time: Long, minimumElapsed: Boolean = false) {
+        val model = contact.target?.model ?: return
+        contact.traveled += (point - contact.previous).length
+        contact.previous = point
+        contact.previousAt = time
+        if (contact.traveled > tapSlop) contact.dragged = true
+        val pointer = contact.pointer ?: return
+        if (contact.buttonActivation == ButtonActivation.TOGGLE && contact.dragged && contact.tapAllowed &&
+            !latched(model.id) && contact.slots.isEmpty()) changeSlots(contact, setOf(Slot.PRESS))
+        val moving = (contact.dragged || contact.buttonActivation == ButtonActivation.HOLD) && active(model.id, Slot.PRESS)
+        pointer.move(point, time, enabled = moving, minimumElapsed = minimumElapsed)?.let(emit)
+    }
 
     private fun update(contact: Contact, point: LayoutPoint, time: Long) {
         val target = contact.target ?: return

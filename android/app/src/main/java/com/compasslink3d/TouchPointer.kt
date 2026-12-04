@@ -10,13 +10,15 @@ internal class TouchPointer(
     private val density: Double,
     start: LayoutPoint,
     startedAt: Long,
+    private val sensitivity: Double = control.settings.sensitivity,
+    private val ordered: Boolean = false,
 ) {
     private var previous = start
     private var previousAt = startedAt
     private var fraction = LayoutPoint(0.0, 0.0)
 
-    fun move(point: LayoutPoint, time: Long, enabled: Boolean = true): ControllerInput.TouchPointer? {
-        val elapsed = time - previousAt
+    fun move(point: LayoutPoint, time: Long, enabled: Boolean = true, minimumElapsed: Boolean = false): ControllerInput.TouchPointer? {
+        val elapsed = if (minimumElapsed) (time - previousAt).coerceAtLeast(1) else time - previousAt
         if (elapsed <= 0) return null
         val delta = (point - previous) * (1 / density)
         previous = point
@@ -24,13 +26,13 @@ internal class TouchPointer(
         if (!enabled || delta.length == 0.0) return null
         val speed = delta.length * 1000 / elapsed
         val gain = (1 + 1.2 * (speed / 300 - 1).coerceAtLeast(0.0).pow(1.25)).coerceAtMost(4.0)
-        val scale = control.settings.sensitivity * gain
+        val scale = sensitivity * gain
         val x = fraction.x + (delta.x * scale * if (control.settings.invertX) -1 else 1).coerceIn(-512.0, 512.0)
         val y = fraction.y + (delta.y * scale * if (control.settings.invertY) -1 else 1).coerceIn(-512.0, 512.0)
         val dx = round(x).toInt().coerceIn(-512, 512)
         val dy = round(y).toInt().coerceIn(-512, 512)
         fraction = LayoutPoint(x - dx, y - dy)
-        return if (dx == 0 && dy == 0) null else ControllerInput.TouchPointer(control.id, dx, dy, time)
+        return if (dx == 0 && dy == 0) null else ControllerInput.TouchPointer(control.id, dx, dy, time, ordered)
     }
 }
 

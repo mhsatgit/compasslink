@@ -39,6 +39,21 @@ internal data class ControlBox(val center: LayoutPoint, val width: Double, val h
 }
 
 internal class ControllerViewport(val width: Int, val height: Int, private val minimumTargetPx: Double) {
+    fun modeSwitch(box: ControlBox, density: Double, controlCenters: List<LayoutPoint>): ControlBox {
+        val w = minOf(width.toDouble(), 56 * density)
+        val h = minOf(height.toDouble(), 36 * density)
+        val right = box.width * .43
+        val top = box.height / 2 + h * .16
+        val candidates = listOf(LayoutPoint(right, -top), LayoutPoint(-right, top),
+            LayoutPoint(-right, -top), LayoutPoint(right, top)).map { corner ->
+            val anchor = box.world(corner)
+            ControlBox(LayoutPoint(anchor.x.coerceIn(w / 2, width - w / 2),
+                anchor.y.coerceIn(h / 2, height - h / 2)), w, h, 0.0)
+        }.filterNot { it.contains(box.center, false) }
+        return candidates.firstOrNull { target -> controlCenters.none { target.contains(it, false) } }
+            ?: candidates.firstOrNull() ?: ControlBox(box.center, 0.0, 0.0, 0.0)
+    }
+
     fun box(control: LayoutControl): ControlBox {
         val geometry = control.geometry
         var w = (geometry.width * width).coerceIn(minOf(minimumTargetPx, width.toDouble()), width.toDouble())

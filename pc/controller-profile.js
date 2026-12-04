@@ -12,7 +12,7 @@ const DIRECTIONS = Object.freeze({
   right: "hold",
 });
 const TYPES = Object.freeze({
-  BUTTON: { press: "hold" },
+  BUTTON: { press: "hold", pointer: "pointer" },
   DPAD: DIRECTIONS,
   JOYSTICK: DIRECTIONS,
   TRIGGER: { press: "hold" },
@@ -151,6 +151,14 @@ function validateProfile(profile, mode = "keyboard", version = 3) {
           : mode !== "gamepad" && kind && parseBinding(binding, kind);
       if (!parsed) return null;
       bindings.set(slot, parsed);
+    }
+    if (control.type === "BUTTON" && bindings.has("pointer")) {
+      const press = bindings.get("press");
+      if (
+        press?.type !== "MOUSE_BUTTON" ||
+        !["LEFT", "RIGHT"].includes(press.button)
+      )
+        return null;
     }
     controls.set(control.id, {
       id: control.id,

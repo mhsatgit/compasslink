@@ -37,11 +37,33 @@ function Back {
     Start-Sleep -Milliseconds 450
 }
 
+function Scroll-Connections([switch]$Up) {
+    $scroll = Read-Screen | Where-Object { $_.scrollable -eq 'true' } | Select-Object -First 1
+    if (!$scroll -or $scroll.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+        throw 'No scrollable Connections page is visible.'
+    }
+    $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+    $height = [int]$Matches[4] - [int]$Matches[2]
+    $from = [int]([int]$Matches[2] + $height * $(if ($Up) { .30 } else { .70 }))
+    $to = [int]([int]$Matches[2] + $height * $(if ($Up) { .70 } else { .30 }))
+    & $adb @device shell input swipe $x $from $x $to 320
+    if ($LASTEXITCODE -ne 0) { throw 'Scrolling Connections failed.' }
+    Start-Sleep -Milliseconds 450
+}
+
 if ($ConnectionSettings) {
     [void](Find-Action 'Connections')
+    for ($step = 0; $step -lt 3; $step++) {
+        if (Read-Screen | Where-Object { $_.text -eq 'Play controller' }) { break }
+        Scroll-Connections
+    }
     [void](Find-Action 'Play controller')
     if (!(Read-Screen | Where-Object { $_.'content-desc' -like '*layout preview of*' })) {
         throw 'The controller layout preview is missing from Connections.'
+    }
+    for ($step = 0; $step -lt 3; $step++) {
+        if (Read-Screen | Where-Object { $_.'content-desc' -eq 'Advanced connection settings' }) { break }
+        Scroll-Connections -Up
     }
     Tap 'Advanced connection settings'
     Tap 'Connect by IP address'
@@ -55,7 +77,15 @@ if ($ConnectionSettings) {
     [void](Find-Action 'Legacy ADB')
     Tap 'Done'
     [void](Find-Action 'Scan QR code')
-    Write-Output 'Passed Connections preview, gear menu, direct IP form, and Legacy ADB navigation.'
+    for ($step = 0; $step -lt 3; $step++) {
+        if (Read-Screen | Where-Object { $_.text -eq 'Connection help' }) { break }
+        Scroll-Connections
+    }
+    Tap 'Connection help'
+    Tap 'Bluetooth performance'
+    [void](Find-Action 'Bluetooth may be less responsive or consistent for gaming. For smoother control, try Wi-Fi, a mobile hotspot, or USB tethering. USB tethering performed especially well during our testing.')
+    Tap 'Done'
+    Write-Output 'Passed Connections preview, direct IP form, Legacy ADB navigation and Bluetooth performance guidance.'
     return
 }
 
@@ -146,6 +176,7 @@ if ($Gyroscope) {
 Tap 'Enter pairing code'
 [void](Find-Action 'Case-sensitive pairing code')
 Back
+if (!(Read-Screen | Where-Object { $_.text -eq 'Scan QR code' })) { Back }
 [void](Find-Action 'Scan QR code')
 Tap 'Sensors'
 [void](Find-Action 'Manage connection')
@@ -155,6 +186,7 @@ Tap 'Controllers'
 Tap 'Play'
 [void](Find-Action 'Pause')
 Back
+[void](Find-Action 'Release All Inputs')
 Tap 'Resume Play'
 & $adb @device shell input keyevent 111
 Tap 'End session'
@@ -166,7 +198,21 @@ Tap 'Open editor tools'
 Tap 'Control properties'
 Tap 'Position and size'
 Back
+if (!(Read-Screen | Where-Object { $_.text -eq 'Button behavior' })) { Back }
 [void](Find-Action 'Input bindings')
+Tap 'Button behavior'
+[void](Find-Action 'Default activation mode')
+Tap 'Hold'
+Tap 'Toggle'
+Tap 'Show mini mode switch during Play'
+Tap 'Apply'
+Tap 'Control properties'
+Tap 'Button behavior'
+[void](Find-Action 'Toggle')
+if ((Find-Action 'Show mini mode switch during Play').checked -ne 'true') {
+    throw 'The mini mode switch setting did not survive editor navigation.'
+}
+Tap 'Cancel'
 Back
 Tap 'Resume editing'
 Back
@@ -176,4 +222,4 @@ Tap 'Discard'
 [void](Find-Action 'New profile')
 Back
 [void](Find-Action 'Scan QR code')
-Write-Output 'Passed connection form, Sensors, Play, Back, Escape, Resume, editor, nested form and dirty draft navigation.'
+Write-Output 'Passed connection form, Sensors, Play, Back, Escape, Resume, Release All access, saved-in-draft button behavior and draft discard.'

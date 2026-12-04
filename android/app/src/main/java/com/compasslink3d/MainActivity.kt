@@ -42,6 +42,8 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var motionScreen: LinearLayout
     private var controllerPad: ControllerPad? = null
+    private var releaseRequestId = 0
+    private var releaseConfirmation: ((String) -> Unit)? = null
     private var controllerStatus: TextView? = null
     private var controllerMessage = "Connecting to the PC…"
     private var controllerRetry: Button? = null
@@ -268,15 +270,34 @@ class MainActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         controllerStatus = connectionStatus
+        val releaseStatus = hint("").apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val resume = builderButton("Resume Play", true, R.drawable.ic_controller_play) { setPlaying(true) }
+        lateinit var release: Button
+        release = builderButton("Release All Inputs") {
+            releaseStatus.visibility = View.VISIBLE
+            releaseStatus.text = "Waiting for Windows to confirm release…"
+            resume.isEnabled = false
+            release.isEnabled = false
+            emergencyRelease { result ->
+                releaseStatus.text = result
+                resume.isEnabled = true
+                release.isEnabled = true
+            }
+        }
         val content = builderRoot().apply {
             addView(controllerHeader(heading(profile.name), "Back to profiles", ::showProfiles))
             addView(actionRow(
-                builderButton("Resume Play", true, R.drawable.ic_controller_play) { setPlaying(true) },
+                resume,
                 builderButton("Edit", icon = R.drawable.ic_controller_edit) { editFromPlay(playProfile ?: profile) },
                 builderButton("End session", icon = R.drawable.ic_controller_stop) { showProfiles() }
             ))
             addView(controlPanel().apply {
                 addView(connectionStatus)
+                addView(release)
+                addView(releaseStatus)
                 val retry = builderButton("Retry", icon = R.drawable.ic_controller_refresh) { manageOrRetry() }
                 controllerRetry = retry
                 addView(retry)
@@ -460,14 +481,14 @@ class MainActivity : Activity() {
         playController(target, switching = true)
     }
 
-    private fun setPlaying(value: Boolean) {
+    private fun setPlaying(value: Boolean, notifyRelease: Boolean = true) {
         universalPanel?.dismissChoices()
         workspace = when {
             value -> Workspace.PLAY
             playProfile != null -> Workspace.PAUSED
             else -> Workspace.BROWSE
         }
-        controllerPad?.releaseAll()
+        controllerPad?.releaseAll(notifyRelease)
         playSurface?.visibility = if (playing) View.VISIBLE else View.GONE
         controllerOptions?.visibility = if (playing) View.GONE else View.VISIBLE
         controllerWindow.immersive(playing)
@@ -480,6 +501,26 @@ class MainActivity : Activity() {
         if (playing) playSurface?.requestApplyInsets() else controllerOptions?.requestApplyInsets()
         updateInputReadiness()
         if (playing && controllerReady) acknowledgeProfile()
+    }
+
+    private fun emergencyRelease(result: (String) -> Unit) {
+        setPlaying(false, notifyRelease = false)
+        stopMotion()
+        val request = ++releaseRequestId
+        if (transport?.sendInput(ControllerInput.ConfirmedNeutral(request)) != true) {
+            result("Windows did not confirm release. The controller is paused and the PC is unavailable.")
+            return
+        }
+        releaseConfirmation = result
+        motionHandler.postDelayed({
+            if (request == releaseRequestId) finishEmergencyRelease("Windows did not confirm release. The controller is paused.")
+        }, 10_000)
+    }
+
+    private fun finishEmergencyRelease(message: String) {
+        val callback = releaseConfirmation ?: return
+        releaseConfirmation = null
+        callback(message)
     }
 
     private fun editFromPlay(profile: ControllerProfile) {
@@ -865,6 +906,7 @@ class MainActivity : Activity() {
                     }
                     updateInputReadiness()
                     displayConnectionStatus(ready, message)
+                    if (!ready) finishEmergencyRelease("Windows did not confirm release. $message")
                     if (ready) acknowledgeProfile()
                     updateKeepAwake()
                 }
@@ -879,6 +921,11 @@ class MainActivity : Activity() {
                     grantStore.forget(grant)
                     connections.disconnect()
                 }
+            }
+        }, onNeutralConfirmed = { request ->
+            runOnUiThread {
+                if (transport === session && request == releaseRequestId)
+                    finishEmergencyRelease("Windows confirmed that all inputs were released. The controller is paused.")
             }
         })
         transportConnector = connector
@@ -924,6 +971,7 @@ class MainActivity : Activity() {
 
     private fun closeTransport() {
         val session = transport
+        finishEmergencyRelease("Windows did not confirm release. The PC connection closed.")
         stopMotion()
         controllerReady = false
         sensorLinkReady = false

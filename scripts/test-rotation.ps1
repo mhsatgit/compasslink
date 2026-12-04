@@ -18,9 +18,10 @@ function Read-Layout {
     return [xml]((Invoke-Phone @('cat', $dump)) -join [Environment]::NewLine)
 }
 
-function Find-Visible($Layout, [string]$Label, [bool]$Clickable = $false) {
+function Find-Visible($Layout, [string]$Label, [Nullable[bool]]$Clickable = $null) {
     $candidates = $Layout.SelectNodes("//node[@package='com.compasslink3d']") | Where-Object {
-        $_.text -eq $Label -and (!$Clickable -or $_.clickable -eq 'true')
+        ($_.text -eq $Label -or $_.'content-desc' -eq $Label) -and
+            ($null -eq $Clickable -or ($_.clickable -eq 'true') -eq $Clickable)
     }
     foreach ($node in $candidates) {
         if ($node.bounds -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
@@ -43,7 +44,7 @@ if ($original -notmatch '^(free|lock [0-3])$' -or $angle -notmatch '^[0-3]$') {
     throw "Cannot determine the phone's original rotation configuration"
 }
 try {
-    $sections = [ordered]@{Connect='CompassLink'; Controllers='New profile'; Sensors='Quaternion details'}
+    $sections = [ordered]@{Connect='Connections'; Controllers='New profile'; Sensors='Sensors'}
     foreach ($section in $sections.Keys) {
         Open-Section $section
         foreach ($turn in @(0, 1, 0, 3, 0)) {
@@ -53,7 +54,8 @@ try {
             if ([int]$layout.hierarchy.rotation -ne $turn) { throw "$section did not rotate to $turn" }
             $first = Find-Visible $layout Connect $true
             $last = Find-Visible $layout Sensors $true
-            $body = Find-Visible $layout $sections[$section]
+            $body = if ($section -eq 'Sensors') { Find-Visible $layout $sections[$section] $false }
+                else { Find-Visible $layout $sections[$section] }
             if ($turn -eq 0) {
                 if ($first[1] -ne $last[1] -or $body[3] -gt $first[1]) { throw "$section portrait alignment failed" }
             } elseif ($first[0] -ne $last[0] -or $body[0] -lt $first[2]) {

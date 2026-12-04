@@ -21,12 +21,13 @@ namespace CompassLink
         private const uint MoveNoCoalesce = 0x2000;
         private const uint Wheel = 0x0800;
         private const int LeaseMs = 3000;
+        private const ushort CapsLock = 0x14;
         private static readonly UIntPtr EventTag = new UIntPtr(0x434C4E4B);
         private static readonly int InputSize = Marshal.SizeOf(typeof(Input));
         private static readonly Dictionary<string, ushort> Keys = new Dictionary<string, ushort>
         {
             { "BACKSPACE", 0x08 }, { "TAB", 0x09 }, { "ENTER", 0x0D },
-            { "SHIFT", 0x10 }, { "CTRL", 0x11 }, { "ALT", 0x12 }, { "ESCAPE", 0x1B },
+            { "SHIFT", 0x10 }, { "CTRL", 0x11 }, { "ALT", 0x12 }, { "CAPSLOCK", CapsLock }, { "ESCAPE", 0x1B },
             { "SPACE", 0x20 }, { "PAGEUP", 0x21 }, { "PAGEDOWN", 0x22 },
             { "END", 0x23 }, { "HOME", 0x24 }, { "LEFT", 0x25 }, { "UP", 0x26 },
             { "RIGHT", 0x27 }, { "DOWN", 0x28 }, { "INSERT", 0x2D }, { "DELETE", 0x2E },
@@ -141,7 +142,17 @@ namespace CompassLink
             if (parts.Length == 2 && (parts[0] == "down" || parts[0] == "up") &&
                 TryKey(parts[1], out key))
             {
-                SetKey(key, parts[0] == "down");
+                bool down = parts[0] == "down";
+                if (key == CapsLock)
+                {
+                    // Windows owns the toggle state. The hardware key must return to neutral immediately.
+                    if (down)
+                    {
+                        SetKey(key, true);
+                        SetKey(key, false);
+                    }
+                }
+                else SetKey(key, down);
             }
             else if (parts.Length == 2 && (parts[0] == "mouse-down" || parts[0] == "mouse-up") &&
                 MouseButtons.TryGetValue(parts[1], out button))
@@ -411,6 +422,7 @@ namespace CompassLink
 
         private static KeyboardInput ResolveKey(ushort key)
         {
+            if (key == CapsLock) return new KeyboardInput { VirtualKey = CapsLock, ExtraInfo = EventTag };
             IntPtr foreground = GetForegroundWindow();
             uint processId;
             uint thread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out processId);

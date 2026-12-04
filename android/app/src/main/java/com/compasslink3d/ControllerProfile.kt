@@ -53,6 +53,7 @@ internal enum class ControlType(val title: String, val slots: List<Slot>) {
 internal enum class ControlShape { CIRCLE, ROUNDED_RECTANGLE, RECTANGLE }
 internal enum class ProfileOrientation { LANDSCAPE, PORTRAIT }
 internal enum class BindingType { KEYBOARD, MOUSE_BUTTON, POINTER, WHEEL, GAMEPAD, GAMEPAD_AXIS }
+internal enum class ButtonActivation { HOLD, TOGGLE }
 internal enum class OutputMode(val wire: String, val title: String) {
     KEYBOARD("keyboard", "Keyboard / Mouse"),
     GAMEPAD("gamepad", "Virtual Gamepad"),
@@ -65,7 +66,7 @@ internal data class Binding(
     val modifiers: List<String> = emptyList(),
 ) {
     val description: String get() = when (type) {
-        BindingType.KEYBOARD -> (modifiers + target).joinToString(" + ")
+        BindingType.KEYBOARD -> (modifiers + keyboardKeyLabel(target)).joinToString(" + ")
         BindingType.MOUSE_BUTTON -> "Mouse ${target.lowercase()}"
         BindingType.POINTER -> "Mouse movement"
         BindingType.WHEEL -> "Mouse wheel"
@@ -90,6 +91,8 @@ internal data class Binding(
         }
     }
 }
+
+internal fun keyboardKeyLabel(key: String) = if (key == "CAPSLOCK") "Caps Lock" else key
 
 internal data class ControlGeometry(
     val x: Double = .5,
@@ -124,6 +127,15 @@ internal data class ControlSettings(
     val invertX: Boolean = false,
     val invertY: Boolean = false,
     val tapToClick: Boolean = true,
+    val button: ButtonBehavior = ButtonBehavior(),
+)
+
+internal data class ButtonBehavior(
+    val activation: ButtonActivation = ButtonActivation.HOLD,
+    val showModeSwitch: Boolean = false,
+    val dragMouse: Boolean = false,
+    val dragSensitivity: Double = 1.0,
+    val latchHaptics: Boolean = false,
 )
 
 internal data class LayoutControl(
@@ -141,6 +153,28 @@ internal data class LayoutControl(
     val visibleInPlay: Boolean get() = gyroscope?.let {
         if (it.activation == GyroEnable.ALWAYS) it.showIndicator else true
     } ?: style.visible
+    private val pressBinding get() = bindings[Slot.PRESS]
+    val supportsButtonActivation get() = type == ControlType.BUTTON && when (pressBinding?.type) {
+        BindingType.KEYBOARD -> pressBinding?.target != "CAPSLOCK"
+        BindingType.MOUSE_BUTTON -> pressBinding?.target in MOUSE_BUTTONS
+        BindingType.GAMEPAD -> pressBinding?.supports(OutputMode.GAMEPAD) == true
+        else -> false
+    }
+    val supportsMouseDrag get() = type == ControlType.BUTTON && pressBinding?.type == BindingType.MOUSE_BUTTON &&
+        (pressBinding?.target == "LEFT" || pressBinding?.target == "RIGHT")
+
+    fun buttonActivationIn(mode: OutputMode) = supportsButtonActivation && pressBinding?.supports(mode) == true
+    fun mouseDragIn(mode: OutputMode) = supportsMouseDrag && settings.button.dragMouse && mode != OutputMode.GAMEPAD
+
+    fun normalizeButtonBehavior(): LayoutControl {
+        val behavior = settings.button
+        val normalized = when {
+            !supportsButtonActivation -> ButtonBehavior()
+            !supportsMouseDrag -> behavior.copy(dragMouse = false, dragSensitivity = 1.0)
+            else -> behavior
+        }
+        return if (normalized == behavior) this else copy(settings = settings.copy(button = normalized))
+    }
 
     // The layout-only background layer uses the existing pointer-only touchpad wire mapping.
     fun mapping(mode: OutputMode) = JSONObject().put("id", id)
@@ -151,6 +185,8 @@ internal data class LayoutControl(
         for ((slot, binding) in bindings.toSortedMap()) {
             if (mode == null || binding.supports(mode)) put(slot.wire, binding.encode())
         }
+        // A drag button's pointer slot is derived from its saved behavior and press binding.
+        if (mode != null && mouseDragIn(mode)) put(Slot.POINTER.wire, Binding(BindingType.POINTER).encode())
     }
 }
 
@@ -277,7 +313,7 @@ internal class ProfileCodec(private val keys: Set<String>) {
         .put("controls", JSONArray(profile.controls.map { control ->
             val geometry = control.geometry
             val style = control.style
-            val options = control.settings
+            val options = control.normalizeButtonBehavior().settings
             JSONObject().put("id", control.id).put("type", control.type.name).put("label", control.label)
                 .put("geometry", JSONObject().put("x", geometry.x).put("y", geometry.y)
                     .put("width", geometry.width).put("height", geometry.height).put("rotation", geometry.rotation))
@@ -289,7 +325,13 @@ internal class ProfileCodec(private val keys: Set<String>) {
                     .put("minimum", options.minimum).put("maximum", options.maximum)
                     .put("rangeStart", options.rangeStart).put("rangeEnd", options.rangeEnd).put("vertical", options.vertical)
                     .put("sensitivity", options.sensitivity).put("invertX", options.invertX).put("invertY", options.invertY)
-                    .put("tapToClick", options.tapToClick))
+                    .put("tapToClick", options.tapToClick).apply {
+                        val behavior = options.button
+                        if (behavior != ButtonBehavior()) put("buttonBehavior", JSONObject()
+                            .put("activation", behavior.activation.name).put("showModeSwitch", behavior.showModeSwitch)
+                            .put("dragMouse", behavior.dragMouse).put("dragSensitivity", behavior.dragSensitivity)
+                            .put("latchHaptics", behavior.latchHaptics))
+                    })
                 .put("bindings", control.bindingsJson())
                 .apply { control.gyroscope?.let { put("gyroscope", it.encode()) } }
         }))
@@ -379,7 +421,11 @@ internal class ProfileCodec(private val keys: Set<String>) {
             min, max, rangeStart, rangeEnd, settings.flag("vertical"),
             settings.number("sensitivity", if (type == ControlType.TOUCH_LOOK || type == ControlType.TOUCHPAD) .05 else .1, 8.0), settings.flag("invertX"),
             settings.flag("invertY"), settings.flag("tapToClick"),
-        ), if (gyro) GyroscopeSettings.decode(data.getJSONObject("gyroscope"), keys) else null)
+            if (settings.has("buttonBehavior")) settings.getJSONObject("buttonBehavior").let {
+                ButtonBehavior(ButtonActivation.valueOf(it.getString("activation")), it.flag("showModeSwitch"),
+                    it.flag("dragMouse"), it.number("dragSensitivity", .05, 8.0), it.flag("latchHaptics"))
+            } else ButtonBehavior(),
+        ), if (gyro) GyroscopeSettings.decode(data.getJSONObject("gyroscope"), keys) else null).normalizeButtonBehavior()
     }
 
     private fun decodeBinding(data: JSONObject, slot: Slot, axisTargets: List<String>): Binding {

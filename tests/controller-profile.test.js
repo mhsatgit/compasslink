@@ -52,6 +52,20 @@ test("profile validator rejects malformed bindings and escaping command data", (
     assert.equal(validateProfile(profile(invalid)), null);
 });
 
+test("combined buttons authorize relative movement only with left or right mouse", () => {
+  for (const button of ["LEFT", "RIGHT", "MIDDLE", "X1"]) {
+    const value = profile({ type: "MOUSE_BUTTON", button });
+    value.controls[0].bindings.pointer = { type: "POINTER" };
+    assert.equal(!!validateProfile(value), ["LEFT", "RIGHT"].includes(button));
+  }
+  const value = profile({ type: "KEYBOARD", key: "CAPSLOCK" });
+  assert.ok(validateProfile(value));
+  value.controls[0].bindings.pointer = { type: "POINTER" };
+  assert.equal(validateProfile(value), null);
+  delete value.controls[0].bindings.press;
+  assert.equal(validateProfile(value), null);
+});
+
 test("profile validator bounds names and counts and requires unique, valid identifiers", () => {
   const valid = profile({ type: "KEYBOARD", key: "Q" });
   for (const invalid of [
