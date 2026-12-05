@@ -39,7 +39,7 @@ internal data class ControlBox(val center: LayoutPoint, val width: Double, val h
 }
 
 internal class ControllerViewport(val width: Int, val height: Int, private val minimumTargetPx: Double) {
-    fun modeSwitch(box: ControlBox, density: Double, controlCenters: List<LayoutPoint>): ControlBox {
+    fun modeSwitch(box: ControlBox, density: Double, controlCenters: List<LayoutPoint>, placed: List<ControlBox> = emptyList()): ControlBox {
         val w = minOf(width.toDouble(), 56 * density)
         val h = minOf(height.toDouble(), 36 * density)
         val right = box.width * .43
@@ -50,8 +50,12 @@ internal class ControllerViewport(val width: Int, val height: Int, private val m
             ControlBox(LayoutPoint(anchor.x.coerceIn(w / 2, width - w / 2),
                 anchor.y.coerceIn(h / 2, height - h / 2)), w, h, 0.0)
         }.filterNot { it.contains(box.center, false) }
-        return candidates.firstOrNull { target -> controlCenters.none { target.contains(it, false) } }
-            ?: candidates.firstOrNull() ?: ControlBox(box.center, 0.0, 0.0, 0.0)
+        val options = candidates.filter { target -> controlCenters.none { target.contains(it, false) } }
+            .ifEmpty { candidates }
+        return options.firstOrNull { target -> placed.none { other ->
+            abs(target.center.x - other.center.x) <= target.halfX + other.halfX &&
+                abs(target.center.y - other.center.y) <= target.halfY + other.halfY
+        } } ?: options.firstOrNull() ?: ControlBox(box.center, 0.0, 0.0, 0.0)
     }
 
     fun box(control: LayoutControl): ControlBox {

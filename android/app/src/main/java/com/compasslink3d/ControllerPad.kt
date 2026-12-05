@@ -307,11 +307,13 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         touch.controls = physical.filterNot { it.model.gyroscope?.activation == GyroEnable.ALWAYS }
         touch.modeSwitches = viewport?.let { area ->
             val centers = physical.map { it.box.center }
-            physical.filter { it.model.buttonActivationIn(mode) && it.model.settings.button.showModeSwitch }
-                .mapNotNull { item ->
-                    val bounds = area.modeSwitch(item.box, density, centers)
-                    if (bounds.width > 0) item to bounds else null
+            buildList<Pair<PhysicalControl, ControlBox>> {
+                for (item in physical) {
+                    if (!item.model.buttonActivationIn(mode) || !item.model.settings.button.showModeSwitch) continue
+                    val bounds = area.modeSwitch(item.box, density, centers, map { it.second })
+                    if (bounds.width > 0) add(item to bounds)
                 }
+            }
         }.orEmpty()
         physical.forEach { accessibilityId(it.model) }
         if (accessibilityControl(accessibleFocus) == null) accessibleFocus = View.NO_ID

@@ -489,6 +489,161 @@ test(
 );
 
 test(
+  "secure drag bursts preserve edges through profile switches and release on disconnect",
+  { timeout: 15000 },
+  async (t) => {
+    const fixture = await setup(t);
+    const { invite } = await fixture.command({ action: "pair" });
+    const device = await fixture.pair(invite.ticket);
+    const phone = await fixture.connect();
+    const auth = await fixture.authenticate(phone, device);
+    let sequence = 0;
+    const packet = (type, extra) => ({
+      type: `controller.${type}`,
+      version: 5,
+      sessionId: auth.sessionId,
+      sequence: sequence++,
+      ...extra,
+    });
+    assert.equal(
+      (
+        await phone.request(
+          packet("start", {
+            token: auth.token,
+            outputMode: "hybrid",
+          }),
+        )
+      ).type,
+      "controller.ready",
+    );
+    const rtts = [];
+    const started = performance.now();
+    let reports = 0;
+    let revision;
+    const input = (control, action) =>
+      phone.send(
+        packet("input", {
+          revision,
+          control,
+          slot: "press",
+          action,
+        }),
+      );
+    const move = () =>
+      phone.send(
+        packet("pointer", { revision, control: "drag", dx: 3, dy: -2 }),
+      );
+    for (const [index, button] of [
+      "LEFT",
+      "RIGHT",
+      "LEFT",
+      "RIGHT",
+    ].entries()) {
+      const profile = {
+        id: `drag-${index}`,
+        name: `Drag ${index}`,
+        outputMode: "keyboard",
+        orientationPolicy: "SYSTEM",
+        haptics: "OFF",
+        quickSwitch: [],
+        motions: [],
+        gyroActivation: null,
+        controls: [
+          {
+            id: "drag",
+            label: "Drag",
+            type: "BUTTON",
+            bindings: {
+              press: { type: "MOUSE_BUTTON", button },
+              pointer: { type: "POINTER" },
+            },
+          },
+          {
+            id: "clutch",
+            label: "Clutch",
+            type: "BUTTON",
+            bindings: {
+              press: { type: "KEYBOARD", key: "SHIFT" },
+            },
+          },
+        ],
+      };
+      const ready = await phone.request(packet("profile", { profile }));
+      assert.equal(ready.type, "controller.profile.ready");
+      revision = ready.revision;
+      if (index > 0)
+        assert.deepEqual((await fixture.get("/api/state")).controller.held, []);
+      const commandStart = fixture.engine.commands.length;
+      input("clutch", "DOWN");
+      const expected = [];
+      for (let stroke = 0; stroke < 8; stroke++) {
+        input("drag", "DOWN");
+        for (let sample = 0; sample < 12; sample++) move();
+        input("drag", "UP");
+        expected.push(
+          `mouse-down ${button}`,
+          ...Array(12).fill("move 3 -2"),
+          `mouse-up ${button}`,
+        );
+        reports += 12;
+        const sentAt = performance.now();
+        const pong = await phone.request(link("ping", { nonce: reports }));
+        assert.equal(pong.type, "link.pong");
+        assert.equal(pong.nonce, reports);
+        rtts.push(performance.now() - sentAt);
+        if (stroke === 3 || stroke === 7) {
+          assert.equal(
+            (await phone.request(packet("heartbeat", { freshMotion: [] })))
+              .type,
+            "controller.heartbeat",
+          );
+        }
+        await delay(34);
+      }
+      assert.deepEqual(
+        fixture.engine.commands
+          .slice(commandStart)
+          .filter((command) => /^(mouse-|move )/.test(command)),
+        expected,
+      );
+      assert.deepEqual(
+        (await fixture.get("/api/state")).controller.held.map(({ key }) => key),
+        ["SHIFT"],
+      );
+    }
+    const elapsed = performance.now() - started;
+    rtts.sort((a, b) => a - b);
+    const percentile = (p) => rtts[Math.ceil(p * rtts.length) - 1].toFixed(2);
+    t.diagnostic(
+      `TLS loopback, recording backend: ${reports} drag reports in ${elapsed.toFixed(0)} ms (${((reports * 1000) / elapsed).toFixed(0)} reports/s); ${rtts.length} ping RTTs p50=${percentile(0.5)} ms, p95=${percentile(0.95)} ms.`,
+    );
+
+    input("drag", "DOWN");
+    move();
+    await phone.request(link("ping", { nonce: reports + 1 }));
+    phone.socket.destroy();
+    let controller;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      ({ controller } = await fixture.get("/api/state"));
+      if (!controller.active) break;
+      await delay(25);
+    }
+    assert.equal(controller.active, false);
+    assert.deepEqual(controller.held, []);
+    assert.equal(fixture.engine.commands.at(-1), "reset");
+
+    const replacement = await fixture.connect();
+    const nextAuth = await fixture.authenticate(replacement, device);
+    assert.equal(nextAuth.type, "link.authenticated");
+    assert.notEqual(nextAuth.token, auth.token);
+    assert.equal(
+      (await fixture.get("/api/state")).controller.synchronized,
+      false,
+    );
+  },
+);
+
+test(
   "device administration needs the local origin and CSRF token",
   { timeout: 8000 },
   async (t) => {

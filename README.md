@@ -1,5 +1,6 @@
-# CompassLink — Live Android Orientation and Motion Control
+# CompassLink
 
+![Verify](https://github.com/mhsatgit/CompassLink/actions/workflows/verify.yml/badge.svg)
 ![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-AGP_builtin-7F52FF?logo=kotlin&logoColor=white)
@@ -10,12 +11,17 @@
 
 The companion connects directly to Windows over Wi-Fi, either device’s hotspot, USB tethering, or Bluetooth Classic. Pair once and reconnect automatically when the app is in the foreground. Normal operation works offline after the PC dependencies and Android app are installed.
 
-**[Download CompassLink3D.apk](apk/CompassLink3D.apk)** · [SHA-256 checksum](apk/CompassLink3D.apk.sha256)
+**[Download the prebuilt Android app](apk/CompassLink3D.apk)** · [SHA-256 checksum](apk/CompassLink3D.apk.sha256)
+
+The checked-in APK predates the Hold/Toggle, mouse drag, and Release All features documented here. [Build the current Android app](#develop-in-android-studio) to use these features with the receiver from this checkout.
+
+[Connect to your PC](#connect-to-your-pc) · [Play and edit](#play-and-edit-profiles) · [Windows input setup](#virtual-gamepad-setup) · [Build and test](#running-tests-and-maintenance) · [Troubleshooting](#troubleshooting)
 
 ## Key Features
 
 - **Live 3D orientation** — View heading, pitch, roll, quaternion values, measured sensor rates, and motion diagnostics. Drag to orbit the handset and double-click to reset the view.
 - **Custom controller layouts** — Place and bind buttons, D-pads, joysticks, triggers, sliders, and touchpads. Save, rename, duplicate, import, or export profiles.
+- **Hold and Toggle buttons** — Latch an input with a tap, show its state on the canvas, and optionally switch modes during play. Left and right mouse buttons can move the cursor while pressed.
 - **Hybrid input** — Combine keyboard keys and chords, mouse movement and buttons, wheel input, and virtual Xbox buttons, sticks, and triggers in one profile.
 - **Full-screen touch-look** — Drag in unused screen space to move the mouse while on-screen buttons and sticks keep their own gestures. Tune mouse sensitivity for slow aiming or fast turns.
 - **Tilt and gyro controls** — Recenter the phone and map motion to analog sticks, mouse aim, or steering keys. Adjust sensitivity, dead zones, smoothing, and axis inversion for each profile.
@@ -37,7 +43,7 @@ The companion connects directly to Windows over Wi-Fi, either device’s hotspot
 
 ### Connect to your PC
 
-1. Install the [Android APK](apk/CompassLink3D.apk) on a phone running Android 8 or later. Keep the same signing key for in-place updates.
+1. Install the [source-built Android app](#develop-in-android-studio) or the [prebuilt APK](apk/CompassLink3D.apk) on a phone running Android 8 or later. Keep the same signing key for in-place updates.
 2. On Windows, install Node.js and run these commands in the CompassLink folder.
 
    ```powershell
@@ -48,7 +54,7 @@ The companion connects directly to Windows over Wi-Fi, either device’s hotspot
 3. Join the phone and PC to the same Wi-Fi network. The PC can also use Ethernet on that network. For a direct link, use a mobile hotspot or USB tethering as described below.
 4. Open the [local dashboard](http://127.0.0.1:8000). The **Devices** section shows the first pairing invitation when the receiver is ready. To open another invitation, choose **Pair new phone**.
 5. In Android, open the **Connect** tab. On **Connections**, scan the QR code or choose **Enter pairing code** and type the eight case-sensitive characters displayed on the PC. Pairing starts automatically and both screens show the connection when it is ready.
-6. In Android, open **Controllers** to play or **Sensors** to stream. Windows controller output also requires the native helper described under [Virtual Gamepad Setup](#virtual-gamepad-setup).
+6. In Android, open **Controllers** to play or **Sensors** to stream. Windows supports software keyboard and mouse output. Set up the [virtual USB helper](#virtual-gamepad-setup) for Xbox profiles or games that require USB keyboard and mouse input.
 
 ### Discovery and reconnect
 
@@ -76,6 +82,8 @@ Hotspot isolation, carrier tethering restrictions, VPN routing and Windows firew
 ### Bluetooth
 
 On Windows with Bluetooth Classic, run `npm run build:bluetooth` once with the .NET 10 SDK installed. Start or restart `npm start` to load the helper. Pair in the Android app using the QR or code as usual. CompassLink tries Wi-Fi first. Android may request Nearby Devices permission and show its own first-time Bluetooth pairing prompt. A Windows Bluetooth adapter must be enabled.
+
+Bluetooth can be less responsive or consistent for gaming. If aiming or button response feels uneven, try Wi-Fi, a hotspot, or USB tethering.
 
 ### Windows Firewall
 
@@ -116,14 +124,16 @@ Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in
 
 ### Play and Edit Profiles
 
-- Open **Controllers**, select a profile, and tap **Play**. Wait for it to synchronize before using the controls. Open the play options with **Pause**, Android Back, or Escape. From there, choose **Resume Play** or **End session**.
+- Open **Controllers**, select a profile, and tap **Play**. Wait for it to synchronize before using the controls. Open the play options with **Pause**, Android Back, or Escape. From there, choose **Resume Play**, **Release All Inputs**, or **End session**. Release All clears held and latched inputs, shows Windows confirmation when available, and keeps Play paused until you resume.
 - Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add** for controls and **Properties** for their bindings, appearance, and behavior. Tap the trash icon at the upper-left corner of a control on the editor canvas to remove it. Use **Undo** to restore a deleted control before leaving the editor.
-- For mouse camera control, add **Pointer and motion → Full-screen touch-look**. Start a drag outside other controls. Use separate buttons for mouse clicks and adjust sensitivity in the editor or play options.
+- In **Control properties → Button behavior**, choose **Hold** for press and release or **Toggle** to latch with one tap and release with the next. Enable **Show mini mode switch during Play** to switch modes until Play resets. A latched button gets a persistent outline. Enable latch vibration here and choose a **Touch haptics** level under **Layout settings → Profile options**.
+- For a left or right mouse button, enable **Move cursor while pressing** in **Button behavior**. Set that button’s drag sensitivity and inversion there. For camera movement from unused screen space, add **Pointer and motion → Full-screen touch-look** and adjust its sensitivity separately.
 - On **Controllers**, select a profile and choose **System**, **Portrait**, or **Landscape** beside its preview. The setting applies to that profile during play, and the preview updates immediately. **System** follows the current device orientation. In the editor, use layout settings for optional touch haptics. Add **Switch profile** and select a target to change profiles during play. Switching releases held input and waits for the next profile to synchronize.
 - Built-in motion profiles use their existing layout-level motion settings, including **Recenter** and optional shoulder-button activation. Custom layouts can also add individual gyroscopes with their own sensors, activation and bindings.
 - Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The orientation icon in the tools cycles through system rotation, portrait, and landscape. Paused options follow device rotation.
 - Drag the white preview handle down to collapse the preview or up to reopen it. Tapping the handle also works. In landscape, use the navigation menu to switch between labels and icons.
 - In **Input bindings**, choose a slot and select **Capture keyboard or mouse**. Press a supported key or mouse button on an input device connected to the phone, or enter the displayed code in **Capture a controller binding** on the PC dashboard. The dashboard captures one event while its capture button is focused.
+- Choose **Caps Lock** in the keyboard binding list to toggle the Windows keyboard state with a normal key pulse.
 - Use **More → Export profile bundle** to include a custom profile and its switch targets in one file. **Import JSON** accepts a single profile or a bundle. The editor’s **Show saved control colours** option displays personal colours while keeping the default palette available.
 - If the library cannot be read, use **Recover saved profiles** to export its original contents or reset it after preserving a backup.
 
@@ -195,7 +205,7 @@ npm run connect:prebuilt:usb
 npm run connect:prebuilt:wireless -- -Pair
 ```
 
-These commands forward the local TCP socket and launch Android with an authorization grant. Use **Connect → Connection help → Legacy ADB** to select a saved grant explicitly. If neither the installed SDK nor PATH supplies ADB, the script can install the pinned Platform-Tools in the user cache. [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+These commands forward the local TCP socket and launch Android with an authorization grant. Use **Connect → Advanced connection settings → Legacy ADB** to select a saved grant explicitly. If neither the installed SDK nor PATH supplies ADB, the script can install the pinned Platform-Tools in the user cache. [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
 
 Pass options after npm’s `--` separator.
 
@@ -264,24 +274,39 @@ In Android Studio, run the tests under `android/app/src/test/` or run `assembleD
 npm ci
 npm test
 npm run format:check
+npm run test:android
 npm run start:gamepad -- -BuildOnly
 ```
 
 Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. With builds stopped, `npm run clean` removes temporary build outputs. Close Android Studio before running `npm run clean -- -BuildCaches` to remove the project's Android build outputs and caches.
 
-For a phone-side gyro editor navigation check, open CompassLink to **Connect** in portrait with the phone unlocked. The script uses a temporary unsaved draft and checks Add, nested Back navigation, Cancel, Apply, Undo and Redo. Pass the ADB serial or wireless address with `-Serial`. On a device with a rotation-vector sensor, add `-VerifyPreview` to check live neutral calibration.
+For phone navigation checks, install the source-built APK and open **Connect** in portrait on an unlocked device. Start each command on the **Connect** screen. The editor tests discard their temporary drafts. Pass `-Serial YOUR_ADB_SERIAL` for a wireless device or to select among multiple devices. Allow camera access before running `-QrScanner`. Add `-VerifyPreview` to the gyroscope check to exercise neutral calibration on a device with a rotation-vector sensor.
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -Gyroscope
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -ConnectionSettings
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -QrScanner
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -ButtonSettings
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-navigation.ps1 -EditorGeometry
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-rotation.ps1
 ```
+
+Use ADB for UI automation with the phone paired over the secure local receiver when checking connection behavior. Check that `adb reverse --list` contains no CompassLink tunnel. Physical multi-finger play, aiming feel, vibration, and transport-specific performance need hands-on verification.
 
 For a physical motion check, start the receiver and connect the phone over the secure local receiver. Create the FPS configuration above and leave a text editor open on the PC for a temporary Pitch key mapping. Turn the phone slowly and then quickly through the same angle below the configured speed limit. Verify that Hold or Toggle gates motion, that stopping rotation stops the cursor, and that touchscreen look and buttons still respond. In the properties preview, check that moving the phone produces no PC input. Then test the aircraft setup in `joy.cpl` with the virtual gamepad helper running. Check both stick axes, throttle and recenter, and hold a touchscreen button while disabling a gyro that shares the same output. Finally, pause, background, switch profiles, disconnect, and stop the receiver while an output is held. Check that keys, buttons and sticks return to neutral. Repeat the connection and orientation checks in portrait, landscape and system rotation.
 
-For optional native tests with the Windows helper and driver running, use PowerShell.
+The native tests are opt-in. Run the SendInput test on an interactive Windows desktop before starting the USB helper. Run the HID and XInput tests after starting the helper with the signed driver already installed.
 
 ```powershell
+$env:COMPASSLINK_NATIVE_SENDINPUT_TEST = '1'
+node --test tests/gamepad-native.test.js
+Remove-Item Env:COMPASSLINK_NATIVE_SENDINPUT_TEST
+
+npm run start:gamepad
 $env:COMPASSLINK_NATIVE_GAMEPAD_TEST = '1'
 node --test tests/gamepad-native.test.js
+Remove-Item Env:COMPASSLINK_NATIVE_GAMEPAD_TEST
 ```
 
 ## Troubleshooting

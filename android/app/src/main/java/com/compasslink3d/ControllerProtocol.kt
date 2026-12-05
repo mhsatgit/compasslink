@@ -71,6 +71,12 @@ internal class ControllerProtocol(private val token: String, private val mode: O
 
 /** Keep drag reports between their press and release, reserving space for digital edges. */
 internal class OrderedControllerInput {
+    private companion object {
+        const val MAX_DRAG_REPORTS = 48
+        const val MAX_EDGES = 64
+        const val MAX_DRAG_AGE_MS = 80L
+    }
+
     private val pending = ArrayDeque<ControllerInput>()
     private var reports = 0
     val size: Int @Synchronized get() = pending.size
@@ -79,9 +85,16 @@ internal class OrderedControllerInput {
     @Synchronized
     fun offer(event: ControllerInput): Boolean {
         if (event is ControllerInput.TouchPointer) {
-            if (reports == 48) return true
+            if (reports == MAX_DRAG_REPORTS) {
+                // A writer stall can leave the queue full of reports that would be skipped on read.
+                val expired = pending.indexOfFirst { it is ControllerInput.TouchPointer &&
+                    event.sampledAt - it.sampledAt > MAX_DRAG_AGE_MS }
+                if (expired < 0) return true
+                pending.removeAt(expired)
+                reports--
+            }
             reports++
-        } else if (pending.size - reports == 64) return false
+        } else if (pending.size - reports == MAX_EDGES) return false
         pending.addLast(event)
         return true
     }
@@ -92,7 +105,7 @@ internal class OrderedControllerInput {
             val event = pending.removeFirstOrNull() ?: return null
             if (event !is ControllerInput.TouchPointer) return event
             reports--
-            if (now - event.sampledAt <= 80) return event
+            if (now - event.sampledAt <= MAX_DRAG_AGE_MS) return event
         }
     }
 

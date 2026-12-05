@@ -121,6 +121,47 @@ class ControllerTouchTest {
         assertTrue(queue.isEmpty)
     }
 
+    @Test fun stalledDragQueueKeepsTheFirstFreshSampleAheadOfRelease() {
+        val queue = OrderedControllerInput()
+        val down = ControllerInput.Digital("drag", Slot.PRESS, true)
+        val up = down.copy(down = false)
+        val fresh = ControllerInput.TouchPointer("drag", 2, -2, 200, ordered = true)
+        queue.offer(down)
+        repeat(48) { index -> queue.offer(fresh.copy(sampledAt = index.toLong())) }
+        queue.offer(fresh)
+        queue.offer(up)
+        assertEquals(listOf(down, fresh, up), List(3) { queue.poll(201) })
+        assertTrue(queue.isEmpty)
+    }
+
+    @Test fun rightMouseHoldPreservesDragDistanceAtDifferentSampleRates() {
+        val drag = newControl(ControlType.BUTTON).copy(
+            bindings = mapOf(Slot.PRESS to Binding(BindingType.MOUSE_BUTTON, "RIGHT")),
+            settings = ControlSettings(button = ButtonBehavior(dragMouse = true, dragSensitivity = .75)),
+        )
+        val gamepad = newControl(ControlType.BUTTON).copy(bindings = mapOf(Slot.PRESS to Binding(BindingType.GAMEPAD, "A")))
+        val start = LayoutPoint(70.0, 100.0)
+        val jump = LayoutPoint(310.0, 100.0)
+        for (rate in listOf(60, 120, 240, 480)) {
+            val events = mutableListOf<ControllerInput>()
+            val touch = ControllerTouchEngine(1.0, events::add, OutputMode.HYBRID)
+            touch.controls = listOf(PhysicalControl(drag, ControlBox(start, 48.0, 48.0, 0.0)),
+                PhysicalControl(gamepad, ControlBox(jump, 48.0, 48.0, 0.0)))
+            touch.down(1, start, 100)
+            touch.down(2, jump, 101)
+            for (sample in 1..rate) {
+                val elapsed = sample * 1000L / rate
+                touch.move(1, start + LayoutPoint(elapsed * .24, 0.0), 100 + elapsed)
+            }
+            touch.up(1, jump, 1100, canceled = false)
+            assertEquals(180, events.filterIsInstance<ControllerInput.TouchPointer>().sumOf { it.dx })
+            assertTrue(touch.active(gamepad.id, Slot.PRESS))
+            assertEquals(ControllerInput.Digital(drag.id, Slot.PRESS, false), events.last())
+            touch.up(2, jump, 1101, canceled = false)
+            assertFalse(touch.active(gamepad.id))
+        }
+    }
+
     @Test fun miniSwitchFitsAllEdgesAndPreservesMainHitOnSmallRotatedButtons() {
         for ((width, height) in listOf(320 to 560, 560 to 320)) {
             val area = ControllerViewport(width, height, 48.0)
@@ -134,6 +175,46 @@ class ControllerTouchTest {
                 assertTrue(switch.center.y - switch.halfY >= 0 && switch.center.y + switch.halfY <= height)
             }
         }
+    }
+
+    @Test fun adjacentButtonsPlaceTheirMiniSwitchesInSeparateHitAreas() {
+        val area = ControllerViewport(320, 560, 48.0)
+        val left = ControlBox(LayoutPoint(120.0, 120.0), 48.0, 48.0, 0.0)
+        val right = left.copy(center = LayoutPoint(168.0, 120.0))
+        val centers = listOf(left.center, right.center)
+        val leftSwitch = area.modeSwitch(left, 1.0, centers)
+        val switches = listOf(leftSwitch, area.modeSwitch(right, 1.0, centers, listOf(leftSwitch)))
+        assertEquals(2, switches.size)
+        assertTrue(switches.all { target -> target.width > 0 && centers.none { target.contains(it, false) } })
+        val (first, second) = switches
+        assertTrue(kotlin.math.abs(first.center.x - second.center.x) >= first.halfX + second.halfX ||
+            kotlin.math.abs(first.center.y - second.center.y) >= first.halfY + second.halfY)
+    }
+
+    @Test fun repeatedToggleGesturesAndInterruptionLeaveNoOwners() {
+        val events = mutableListOf<ControllerInput>()
+        val touch = ControllerTouchEngine(1.0, events::add)
+        val model = newControl(ControlType.BUTTON).copy(settings = ControlSettings(
+            button = ButtonBehavior(ButtonActivation.TOGGLE)))
+        val center = LayoutPoint(120.0, 120.0)
+        touch.controls = listOf(PhysicalControl(model, ControlBox(center, 48.0, 48.0, 0.0)))
+        repeat(1000) { index ->
+            val now = index * 4L
+            touch.down(1, center, now)
+            touch.down(2, center, now + 1)
+            touch.up(2, center, now + 2, canceled = true)
+            touch.up(1, center, now + 3, canceled = false)
+        }
+        assertEquals(List(1000) { index -> ControllerInput.Digital(model.id, Slot.PRESS, index % 2 == 0) }, events)
+        touch.down(1, center, 4000)
+        touch.up(1, center, 4001, canceled = false)
+        assertTrue(touch.latched(model.id))
+        touch.down(1, center, 4002)
+        touch.clear(notify = true)
+        touch.up(1, center, 4003, canceled = false)
+        assertEquals(ControllerInput.Neutral, events.last())
+        assertFalse(touch.latched(model.id))
+        assertFalse(touch.active(model.id))
     }
 
     @Test fun accessibleDirectionSharesDigitalOwnershipAndAnalogPulseReleases() {
