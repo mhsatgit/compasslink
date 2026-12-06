@@ -1,6 +1,4 @@
-const http = require("node:http");
 const net = require("node:net");
-const fs = require("node:fs/promises");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const { createController } = require("./controller");
@@ -14,27 +12,6 @@ const MAX_FRAME = 32768;
 const STANDARD_FRAME = 4096;
 const FRAME_BURST = 512;
 const MAX_SENSOR_CONNECTIONS = 32;
-const CONTENT_POLICY = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' blob:",
-  "connect-src 'self'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join("; ");
-const ASSETS = new Map([
-  ["/", ["index.html", "text/html"]],
-  ["/index.html", ["index.html", "text/html"]],
-  ["/styles.css", ["styles.css", "text/css"]],
-  ["/compass.svg", ["compass.svg", "image/svg+xml"]],
-  ["/dashboard.js", ["dashboard.js", "text/javascript"]],
-  ["/binding-ui.js", ["binding-ui.js", "text/javascript"]],
-  ["/devices.js", ["devices.js", "text/javascript"]],
-  ["/orientation.js", ["orientation.js", "text/javascript"]],
-]);
-
 function parsePacket(line) {
   return parseSensorSample(JSON.parse(line));
 }
@@ -82,47 +59,7 @@ function readControllerAuthorization() {
   return null;
 }
 
-async function manageDevices(req, res, host, network) {
-  const json = (status, data) => {
-    res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(data));
-  };
-  if (req.method === "GET") {
-    if (req.headers.origin && req.headers.origin !== `http://${host}`)
-      return res.writeHead(403).end();
-    return json(200, network.snapshot());
-  }
-  if (req.method !== "POST")
-    return res.writeHead(405, { Allow: "GET, POST" }).end();
-  if (
-    req.headers.origin !== `http://${host}` ||
-    req.headers["x-compasslink-csrf"] !== network.csrf ||
-    req.headers["content-type"] !== "application/json"
-  )
-    return res.writeHead(403).end();
-  const size = Number(req.headers["content-length"]);
-  if (!Number.isInteger(size) || size < 1 || size > 8192)
-    return res.writeHead(413).end();
-  let data;
-  try {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return json(400, { error: "Invalid request" });
-  }
-  try {
-    const result = await network.command(data);
-    return result
-      ? json(200, result)
-      : json(409, { error: "This action is currently unavailable" });
-  } catch {
-    return json(500, { error: "Unable to save receiver changes" });
-  }
-}
-
 function createCompassServer({
-  httpPort = 8000,
   sensorPort = 8765,
   engine = new WindowsInput(),
   gamepad = new WindowsGamepad(),
@@ -151,70 +88,21 @@ function createCompassServer({
   });
   const clients = new Set();
   const captures = createInputCapture(authorization);
-  const web = http.createServer(async (req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Content-Security-Policy", CONTENT_POLICY);
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    const host = req.headers.host?.toLowerCase();
-    const port = req.socket.localPort;
-    if (
-      ![HOST, "localhost", `${HOST}:${port}`, `localhost:${port}`].includes(
-        host,
-      )
-    ) {
-      res.writeHead(400).end("Use the local CompassLink dashboard address");
-      return;
-    }
-    const pathname = req.url.split("?", 1)[0];
-    if (pathname === "/api/devices" && network) {
-      await manageDevices(req, res, host, network);
-      return;
-    }
-    if (pathname === "/input-capture" && req.method === "POST") {
-      await captures.submitCapture(req, res, host);
-      return;
-    }
-    if (req.method !== "GET") {
-      res.writeHead(405, { Allow: "GET" }).end();
-      return;
-    }
-    if (pathname === "/api/state") {
-      const age =
-        state.receivedAt === null
-          ? null
-          : (Date.now() - state.receivedAt) / 1000;
-      res.writeHead(200, {
-        "Content-Type": "application/json",
-      });
-      res.end(
-        JSON.stringify({
-          ...state,
-          age,
-          connected: clients.size > 0,
-          stale: age === null || age > 2,
-          motion: motion
-            ? { ...motion, age: (Date.now() - motionAt) / 1000 }
-            : null,
-          controller: controller.snapshot(),
-        }),
-      );
-      return;
-    }
-    const asset = ASSETS.get(pathname);
-    if (!asset) {
-      res.writeHead(404).end("Not found");
-      return;
-    }
-    try {
-      const content = await fs.readFile(path.join(__dirname, asset[0]));
-      res.writeHead(200, {
-        "Content-Type": `${asset[1]}; charset=utf-8`,
-      });
-      res.end(content);
-    } catch {
-      res.writeHead(500).end("Unable to load dashboard asset");
-    }
-  });
+
+  function snapshot() {
+    const age =
+      state.receivedAt === null ? null : (Date.now() - state.receivedAt) / 1000;
+    return {
+      ...state,
+      age,
+      connected: clients.size > 0,
+      stale: age === null || age > 2,
+      motion: motion
+        ? { ...motion, age: (Date.now() - motionAt) / 1000 }
+        : null,
+      controller: controller.snapshot(),
+    };
+  }
   function attachSocket(socket, policy) {
     if (policy) secureSockets.add(socket);
     else clients.add(socket);
@@ -347,7 +235,6 @@ function createCompassServer({
       });
     try {
       await listen(sensors, sensorPort);
-      await listen(web, httpPort);
       await network?.start();
       engine.start();
       gamepad.start();
@@ -355,7 +242,7 @@ function createCompassServer({
       await close();
       throw error;
     }
-    return { httpPort: web.address().port, sensorPort: sensors.address().port };
+    return { sensorPort: sensors.address().port };
   }
   let closing;
   function close() {
@@ -368,22 +255,18 @@ function createCompassServer({
       engine.close(),
       gamepad.close(),
       network?.close(),
-      ...[web, sensors].map(
-        (server) =>
-          new Promise((resolve) => {
-            if (!server.listening) {
-              resolve();
-              return;
-            }
-            server.close(resolve);
-            server.closeIdleConnections?.();
-          }),
-      ),
+      new Promise((resolve) => {
+        if (sensors.listening) sensors.close(resolve);
+        else resolve();
+      }),
     ]);
   }
   return {
     start,
     close,
+    snapshot,
+    releaseInputs: controller.stop,
+    submitCapture: captures.deliver,
     devices: network && {
       snapshot: network.snapshot,
       command: network.command,
@@ -407,9 +290,10 @@ if (require.main === module) {
   const app = createLocalReceiver();
   app
     .start()
-    .then(() => {
-      console.log("Dashboard: http://127.0.0.1:8000");
-      console.log("USB / wireless ADB receiver: 127.0.0.1:8765");
+    .then(({ sensorPort }) => {
+      console.log(
+        `CompassLink headless receiver ready. Legacy ADB TCP 127.0.0.1:${sensorPort}`,
+      );
     })
     .catch((error) => {
       console.error(`Cannot start CompassLink3D: ${error.message}`);

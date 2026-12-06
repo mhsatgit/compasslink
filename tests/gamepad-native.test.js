@@ -177,17 +177,13 @@ test(
       },
     });
     const app = createCompassServer({
-      httpPort: 0,
       sensorPort: 0,
       readAuthorization: () => ({ token, mode: "wireless" }),
       engine,
     });
     t.after(() => app.close());
-    const { httpPort, sensorPort } = await app.start();
-    async function desktop() {
-      const response = await fetch(`http://127.0.0.1:${httpPort}/api/state`);
-      return (await response.json()).controller.gamepad;
-    }
+    const { sensorPort } = await app.start();
+    const desktop = () => app.snapshot().controller.gamepad;
     await waitFor(desktop, (state) => state.installed === true);
     async function phone() {
       const socket = net.createConnection(sensorPort, "127.0.0.1");
@@ -333,15 +329,12 @@ test(
   { skip: !native, timeout: 50000 },
   async (t) => {
     const app = createCompassServer({
-      httpPort: 0,
       sensorPort: 0,
       readAuthorization: () => ({ token, mode: "wireless" }),
     });
     t.after(() => app.close());
-    const { httpPort, sensorPort } = await app.start();
-    const desktop = async () =>
-      (await (await fetch(`http://127.0.0.1:${httpPort}/api/state`)).json())
-        .controller;
+    const { sensorPort } = await app.start();
+    const desktop = () => app.snapshot().controller;
     await waitFor(desktop, (sample) => sample.engineReady);
     // Read the real Windows keyboard state independently of the server's ownership model.
     const key = async () => {

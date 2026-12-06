@@ -1,19 +1,16 @@
-# CompassLink V1.0.0 — First Stable Release
+# CompassLink V1.0.0
 
-Proposed tag `v1.0.0`
+CompassLink turns an Android phone into a Windows touchpad, keyboard, motion controller, or virtual Xbox controller. The native Windows app has live 3D orientation, Windows input and XInput diagnostics, secure pairing, and adapter settings.
 
-- Turn an Android phone into a touchscreen, motion and virtual Xbox controller for Windows. Import and customize controller profiles, use Hold and Toggle inputs, and release all active inputs from Pause.
-- Pair over a local network by QR or pairing code. Saved devices support reconnect over Wi-Fi, hotspot, USB tethering or Bluetooth Classic.
-- Extract the Windows portable package and open CompassLink. It starts the receiver and opens the dashboard with live orientation, sensor telemetry, and controller and Windows input diagnostics.
-- On dense layouts, Pause offers button modes when the mini switches cannot fit. Pause moves clear of visible calibration panels.
+## Install and play
 
-## Installation
+1. Install the matching CompassLink APK on Android 8 or later.
+2. Run **CompassLink-Setup.exe** on Windows 10 22H2 or Windows 11 x64. Choose the installation directory and approve virtual input setup to use Xbox or virtual USB keyboard and mouse.
+3. Launch CompassLink and choose **Devices → Pair new phone**. On Android, open **Connect** and scan the QR code or enter the case-sensitive pairing code.
+4. Select a controller profile on Android and tap **Play**.
 
-1. Extract `CompassLink-Windows-v1.0.0-x64-Portable.zip` on Windows 11 x64 and run `CompassLink.exe`.
-2. Install the production-signed `CompassLink-Android-v1.0.0.apk` on Android 8 or later.
-3. Put both devices on a reachable local network. Open **Devices** on Windows and scan the QR code or enter the eight-character code in Android’s **Connect** tab.
-4. For Xbox or virtual USB keyboard and mouse, install the signed USB/IP driver and start the virtual USB helper from the Windows launcher.
+Setup includes the Windows runtime and the signed usbip-win2 host controller package distributed by HIDMaestro. Choose **Enable virtual USB** in the Windows app when you want Xbox or USB HID input. Windows grants device creation privileges for that CompassLink session. Software keyboard and mouse input works from the normal Windows account. Settings offers driver verification, repair and diagnostic logs. [HIDMaestro driver documentation](https://hidmaestro.org/docs/reference/driver-install-and-signing/)
 
-Compare binary downloads against `SHA256SUMS.txt` when the release is published. The Windows launcher uses the default browser and bundles the receiver runtime. The custom launcher is unsigned. Bluetooth responsiveness and compatibility with individual games depend on the adapter, driver and game. The Windows ZIP includes third-party notices.
+The default installation keeps the app, virtual USB helper, and uninstaller in one CompassLink folder. Your saved Windows pairing data carries forward across upgrades. Uninstalling offers optional removal of the current user’s saved data. Shared drivers stay installed.
 
-[User setup and source code](https://github.com/mhsatgit/CompassLink)
+Check the artifact hashes against the manifest for the matching release files. See the [release verification report](phase-3-native-verification.md) for the status of the available candidates.

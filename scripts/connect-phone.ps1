@@ -105,4 +105,4 @@ if ($LASTEXITCODE -eq 0 -and ($launchOutput -match 'its current task has been br
 if ($LASTEXITCODE -ne 0 -or ($launchOutput -match 'Error:|Error type|Exception')) {
     throw 'Unable to open CompassLink. Verify that the companion app is installed on the connected device.'
 }
-Write-Host "$Mode tunnel ready. Run npm start, open http://127.0.0.1:8000, and open Sensors or Controllers on your phone."
+Write-Host "$Mode tunnel ready. Start the headless source receiver with npm start and open Sensors or Controllers on the phone."

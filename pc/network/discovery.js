@@ -32,7 +32,6 @@ function advertise(address, port, identity, onError) {
         "version=1",
         "controller=5",
         "app=1.0.0",
-        "pairing=dashboard",
       ],
     },
     { name: host, type: "A", ttl: 120, flush: true, data: address },

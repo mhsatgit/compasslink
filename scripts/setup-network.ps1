@@ -29,7 +29,7 @@ if ($Action -eq 'Inspect') {
     if ($rules.Count) {
         $rules | Select-Object Name, Profile, Enabled, Direction, Action | Format-Table -AutoSize
     } else { Write-Output 'No CompassLink network firewall rules were found.' }
-    Write-Output 'Enable local connections in the dashboard. If discovery is blocked, scan the pairing QR code or try Bluetooth.'
+    Write-Output 'Enable local connections in CompassLink Settings. If discovery is blocked, scan the pairing QR code or try Bluetooth.'
     return
 }
 

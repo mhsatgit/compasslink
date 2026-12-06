@@ -1,4 +1,5 @@
 const opaque = require("@serenity-kit/opaque");
+const qrCode = require("qrcode");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { X509Certificate, randomUUID } = require("node:crypto");
@@ -41,8 +42,13 @@ async function setup(t, overrides = {}) {
   const sockets = new Set();
   const discovery = [];
   const engine = new InputEngine();
+  const encodeQr = qrCode.toBuffer;
+  let invite;
+  t.mock.method(qrCode, "toBuffer", (payload, options) => {
+    invite = JSON.parse(payload);
+    return encodeQr(payload, options);
+  });
   const options = {
-    httpPort: 0,
     sensorPort: 0,
     controllerTimeoutMs: 400,
     engine,
@@ -60,38 +66,18 @@ async function setup(t, overrides = {}) {
     },
   };
   let app;
-  let origin;
   let port;
-  let csrf;
   let identity;
-  async function get(pathname = "/api/devices") {
-    const response = await fetch(origin + pathname);
-    assert.equal(response.status, 200);
-    return response.json();
-  }
-  async function post(data, headers = {}) {
-    return fetch(origin + "/api/devices", {
-      method: "POST",
-      headers: {
-        Origin: origin,
-        "X-CompassLink-CSRF": csrf,
-        "Content-Type": "application/json",
-        ...headers,
-      },
-      body: JSON.stringify(data),
-    });
-  }
+  const get = () => app.devices.snapshot();
   async function command(data) {
-    const response = await post(data);
-    assert.equal(response.status, 200);
-    return response.json();
+    const result = await app.devices.command(data);
+    assert.ok(result);
+    return data.action === "pair" ? { ...result, invite } : result;
   }
   async function launch() {
     app = createCompassServer(options);
-    origin = `http://${HOST}:${(await app.start()).httpPort}`;
-    const state = await get();
-    csrf = state.csrf;
-    port = state.endpoints[0]?.port;
+    await app.start();
+    port = get().endpoints[0]?.port;
   }
   t.after(async () => {
     for (const socket of sockets) socket.destroy();
@@ -168,7 +154,7 @@ async function setup(t, overrides = {}) {
     engine,
     identity,
     get,
-    post,
+    state: () => app.snapshot(),
     command,
     connect,
     pair,
@@ -200,7 +186,7 @@ test(
     tls12.socket.destroy();
 
     const qr = await fixture.command({ action: "pair" });
-    assert.match(qr.qr, /<svg/);
+    assert.ok(qr.png.startsWith("iVBORw0KGgo"));
     assert.equal(qr.invite.fingerprint, fixture.identity.fingerprint);
     assert.ok(qr.expiresAt > Date.now());
     const device = await fixture.pair(qr.invite.ticket);
@@ -376,7 +362,7 @@ test(
       ).code,
       "authorization",
     );
-    const state = await fixture.get("/api/state");
+    const state = await fixture.state();
     assert.equal(state.count, 0);
     assert.equal(state.controller.active, false);
     assert.equal(fixture.engine.commands.length, 0);
@@ -402,7 +388,7 @@ test(
         frame(link("ping", { nonce: sequence, rttMs: 3 })),
     );
     assert.equal((await phone.read()).nonce, sequence);
-    const state = await fixture.get("/api/state");
+    const state = await fixture.state();
     assert.equal(state.count, 2);
     assert.equal(state.last.connectionMode, "network");
     assert.equal((await fixture.get()).active.rttMs, 3);
@@ -467,15 +453,19 @@ test(
       }),
     );
     await phone.request(link("ping", { nonce: 124 }));
-    assert.equal(
-      (await fixture.get("/api/state")).controller.held[0].key,
-      "SPACE",
-    );
+    assert.equal((await fixture.state()).controller.held[0].key, "SPACE");
     const replacement = await fixture.connect();
     const newAuth = await fixture.authenticate(replacement, device);
     assert.notEqual(newAuth.token, auth.token);
     assert.equal(await phone.read(), null);
-    assert.deepEqual((await fixture.get("/api/state")).controller.held, []);
+    for (
+      let attempt = 0;
+      attempt < 30 && fixture.state().controller.active;
+      attempt++
+    )
+      await delay(10);
+    assert.equal(fixture.state().controller.active, false);
+    assert.deepEqual(fixture.state().controller.held, []);
     assert.ok(fixture.engine.commands.includes("reset"));
 
     await fixture.command({ action: "revoke", id: device.deviceId });
@@ -572,7 +562,7 @@ test(
       assert.equal(ready.type, "controller.profile.ready");
       revision = ready.revision;
       if (index > 0)
-        assert.deepEqual((await fixture.get("/api/state")).controller.held, []);
+        assert.deepEqual((await fixture.state()).controller.held, []);
       const commandStart = fixture.engine.commands.length;
       input("clutch", "DOWN");
       const expected = [];
@@ -607,7 +597,7 @@ test(
         expected,
       );
       assert.deepEqual(
-        (await fixture.get("/api/state")).controller.held.map(({ key }) => key),
+        (await fixture.state()).controller.held.map(({ key }) => key),
         ["SHIFT"],
       );
     }
@@ -624,7 +614,7 @@ test(
     phone.socket.destroy();
     let controller;
     for (let attempt = 0; attempt < 20; attempt++) {
-      ({ controller } = await fixture.get("/api/state"));
+      ({ controller } = await fixture.state());
       if (!controller.active) break;
       await delay(25);
     }
@@ -636,33 +626,31 @@ test(
     const nextAuth = await fixture.authenticate(replacement, device);
     assert.equal(nextAuth.type, "link.authenticated");
     assert.notEqual(nextAuth.token, auth.token);
-    assert.equal(
-      (await fixture.get("/api/state")).controller.synchronized,
-      false,
-    );
+    assert.equal((await fixture.state()).controller.synchronized, false);
   },
 );
 
 test(
-  "device administration needs the local origin and CSRF token",
+  "authenticated phones cannot issue desktop device administration commands",
   { timeout: 8000 },
   async (t) => {
     const fixture = await setup(t);
-    const action = { action: "configure", enabled: false, interfaces: [] };
+    const { invite } = await fixture.command({ action: "pair" });
+    const device = await fixture.pair(invite.ticket);
+    const phone = await fixture.connect();
     assert.equal(
-      (await fixture.post(action, { Origin: "https://example.invalid" }))
-        .status,
-      403,
+      (await fixture.authenticate(phone, device)).type,
+      "link.authenticated",
     );
-    assert.equal(
-      (await fixture.post(action, { "X-CompassLink-CSRF": "fake" })).status,
-      403,
-    );
-    assert.equal(
-      (await fixture.post(action, { "Content-Type": "text/plain" })).status,
-      403,
-    );
-    assert.equal((await fixture.get()).enabled, true);
+    phone.send({
+      version: 1,
+      id: 1,
+      method: "configure",
+      args: { enabled: false, interfaces: [] },
+    });
+    phone.send({ type: "desktop.configure", version: 1, enabled: false });
+    assert.equal(await phone.read(), null);
+    assert.equal(fixture.get().enabled, true);
   },
 );
 
@@ -694,7 +682,7 @@ test(
     await fixture.authenticate(unauthorized, device, "capture");
     unauthorized.send(sample);
     assert.equal(await unauthorized.read(), null);
-    assert.equal((await fixture.get("/api/state")).count, 0);
+    assert.equal((await fixture.state()).count, 0);
     assert.equal((await fixture.get()).active.deviceId, device.deviceId);
 
     assert.equal(
@@ -712,8 +700,8 @@ test(
     );
     assert.match((await phone.read()).message, /heartbeat timed out/i);
     assert.equal(await phone.read(), null);
-    const dashboard = await fixture.get("/api/state");
-    assert.equal(dashboard.controller.active, false);
+    const state = fixture.state();
+    assert.equal(state.controller.active, false);
     await fixture.command({ action: "revoke", id: device.deviceId });
     assert.equal(await capture.read(), null);
   },

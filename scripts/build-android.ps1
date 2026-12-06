@@ -35,9 +35,9 @@ if (!(Test-Path -LiteralPath $signer -PathType Leaf)) {
 & $signer verify $apk
 if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
 
-$artifactDir = Join-Path $projectRoot 'dist'
+$artifactDir = Join-Path $projectRoot "dist/CompassLink-V$version"
 [void][IO.Directory]::CreateDirectory($artifactDir)
-$artifact = Join-Path $artifactDir 'CompassLink3D.apk'
+$artifact = Join-Path $artifactDir "CompassLink-Android-v$version-debug.apk"
 $digest = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 $pending = Join-Path $artifactDir ([guid]::NewGuid().ToString() + '.apk')
 try {

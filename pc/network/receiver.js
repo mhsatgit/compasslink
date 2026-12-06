@@ -65,7 +65,6 @@ function createNetworkReceiver(
 ) {
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error("Invalid secure receiver port");
-  const csrf = secret();
   const listeners = new Map();
   const sockets = new Map();
   let identity,
@@ -605,11 +604,16 @@ function createNetworkReceiver(
           ticket: value,
           expiresAt,
         };
-        const qr = await QRCode.toString(JSON.stringify(payload), {
-          type: "svg",
+        const image = await QRCode.toBuffer(JSON.stringify(payload), {
+          type: "png",
           errorCorrectionLevel: "M",
+          scale: 4,
         });
-        return { qr, code: exchange.code, expiresAt, invite: payload };
+        return {
+          png: image.toString("base64"),
+          code: exchange.code,
+          expiresAt,
+        };
       }
       case "cancel":
         cancelPairing();
@@ -643,12 +647,13 @@ function createNetworkReceiver(
   function snapshot() {
     const session = sockets.get(active);
     return {
-      csrf,
       ...settings,
       port,
       error,
       discoveryError,
       name: identity?.name ?? os.hostname(),
+      id: identity?.id,
+      fingerprint: identity?.fingerprint,
       available: interfaces(),
       endpoints: [...listeners.values()].map(({ host, adapter, port }) => ({
         host,
@@ -657,7 +662,7 @@ function createNetworkReceiver(
       })),
       bluetooth: Boolean(bluetooth?.address),
       bluetoothDiagnostics: bluetooth?.diagnostics(),
-      expiresAt: ticket?.expiresAt,
+      expiresAt: ticket?.expiresAt > Date.now() ? ticket.expiresAt : undefined,
       devices: devices.map(({ verifier, ...value }) => value),
       active: session
         ? {
@@ -691,7 +696,7 @@ function createNetworkReceiver(
     await commandQueue;
     await stopListeners();
   }
-  return { start, close, snapshot, command, authorization, csrf };
+  return { start, close, snapshot, command, authorization };
 }
 
 module.exports = { createNetworkReceiver };

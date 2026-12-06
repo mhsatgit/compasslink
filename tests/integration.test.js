@@ -1,7 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const net = require("node:net");
-const http = require("node:http");
 const { once } = require("node:events");
 const readline = require("node:readline");
 const { createCompassServer, parsePacket } = require("../pc/server.js");
@@ -46,7 +45,7 @@ function diagnostics() {
 }
 
 test("link check confirms the desktop receiver without opening an input session", async () => {
-  const app = createCompassServer({ httpPort: 0, sensorPort: 0 });
+  const app = createCompassServer({ sensorPort: 0 });
   const ports = await app.start();
   const socket = net.createConnection({
     host: "127.0.0.1",
@@ -58,9 +57,8 @@ test("link check confirms the desktop receiver without opening an input session"
     let line = "";
     for await (const part of socket) line += part;
     assert.deepEqual(JSON.parse(line), { type: "link.ready", version: 1 });
-    const state = await (
-      await fetch(`http://127.0.0.1:${ports.httpPort}/api/state`)
-    ).json();
+    assert.deepEqual(Object.keys(ports), ["sensorPort"]);
+    const state = app.snapshot();
     assert.equal(state.controller.active, false);
     assert.equal(state.count, 0);
   } finally {
@@ -69,24 +67,17 @@ test("link check confirms the desktop receiver without opening an input session"
   }
 });
 
-test("dashboard binding capture is same-origin, one-shot, authenticated, and does not emit input", async (t) => {
+test("desktop binding capture is one-shot, authenticated, and does not emit input", async (t) => {
   const token = "a".repeat(64);
   let authorization = { token, mode: "usb" };
   const app = createCompassServer({
-    httpPort: 0,
     sensorPort: 0,
     readAuthorization: () => authorization,
     gamepad: new WindowsGamepad({ supported: false }),
   });
-  const { httpPort, sensorPort } = await app.start();
+  const { sensorPort } = await app.start();
   t.after(() => app.close());
-  const origin = `http://127.0.0.1:${httpPort}`;
-  const post = (code, binding, from = origin) =>
-    fetch(`${origin}/input-capture`, {
-      method: "POST",
-      headers: { Origin: from, "Content-Type": "application/json" },
-      body: JSON.stringify({ code, binding }),
-    });
+  const submit = (code, binding) => app.submitCapture({ code, binding });
   const open = async (grant, code) => {
     const socket = net.createConnection(sensorPort, "127.0.0.1");
     socket.on("error", () => {});
@@ -114,24 +105,17 @@ test("dashboard binding capture is same-origin, one-shot, authenticated, and doe
   const phone = await open(token, code);
   assert.equal((await phone.next()).type, "capture.ready");
   const binding = { type: "KEYBOARD", key: "A", modifiers: ["CTRL"] };
-  assert.equal(
-    (await post(code, binding, "http://example.invalid")).status,
-    403,
-  );
-  assert.equal((await post("00000000", binding)).status, 404);
-  assert.equal(
-    (await post(code, { ...binding, key: "UNSUPPORTED" })).status,
-    400,
-  );
-  assert.equal((await post(code, binding)).status, 204);
+  assert.equal(submit("00000000", binding), "unavailable");
+  assert.equal(submit(code, { ...binding, key: "UNSUPPORTED" }), "invalid");
+  assert.equal(submit(code, binding), "accepted");
   assert.deepEqual(await phone.next(), { type: "capture.binding", binding });
-  assert.equal((await post(code, binding)).status, 404);
+  assert.equal(submit(code, binding), "unavailable");
   const expired = await open(token, code);
   assert.equal((await expired.next()).type, "capture.ready");
   authorization = { token: "c".repeat(64), mode: "usb" };
-  assert.equal((await post(code, binding)).status, 404);
+  assert.equal(submit(code, binding), "unavailable");
   expired.socket.destroy();
-  const state = await (await fetch(`${origin}/api/state`)).json();
+  const state = app.snapshot();
   assert.equal(state.controller.active, false);
   assert.ok(!JSON.stringify(state).includes(token));
 });
@@ -182,7 +166,6 @@ test("motion diagnostics are bounded and remain display-only", async () => {
       parsePacket(JSON.stringify({ q: null, motion: invalid })),
     );
   const app = createCompassServer({
-    httpPort: 0,
     sensorPort: 0,
     gamepad: new WindowsGamepad({ supported: false }),
   });
@@ -200,9 +183,7 @@ test("motion diagnostics are bounded and remain display-only", async () => {
     );
     let data;
     for (let i = 0; i < 20; i++) {
-      data = await (
-        await fetch(`http://127.0.0.1:${ports.httpPort}/api/state`)
-      ).json();
+      data = app.snapshot();
       if (data.motion) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -225,24 +206,12 @@ test("motion diagnostics are bounded and remain display-only", async () => {
   }
 });
 
-test("local TCP samples reach dashboard API with framing, validation and disconnect state", async () => {
+test("local TCP samples reach the desktop snapshot with framing, validation and disconnect state", async () => {
   const app = createCompassServer({
-    httpPort: 0,
     sensorPort: 0,
     gamepad: new WindowsGamepad({ supported: false }),
   });
   const ports = await app.start();
-  const base = `http://127.0.0.1:${ports.httpPort}`;
-  function request(options) {
-    return new Promise((resolve, reject) => {
-      http
-        .get(base, options, (response) => {
-          response.resume();
-          resolve(response);
-        })
-        .on("error", reject);
-    });
-  }
   const socket = net.createConnection({
     host: "127.0.0.1",
     port: ports.sensorPort,
@@ -253,7 +222,7 @@ test("local TCP samples reach dashboard API with framing, validation and disconn
     socket.write('0,2],"sensor":"test","accuracy":3}\n');
     let state;
     for (let i = 0; i < 30; i++) {
-      state = await (await fetch(`${base}/api/state`)).json();
+      state = app.snapshot();
       if (state.count === 1) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -261,35 +230,10 @@ test("local TCP samples reach dashboard API with framing, validation and disconn
     assert.equal(state.connected, true);
     assert.equal(state.stale, false);
     assert.deepEqual(state.last.q, [0, 0, 0, 1]);
-    for (const asset of [
-      "/",
-      "/styles.css",
-      "/dashboard.js",
-      "/orientation.js",
-    ]) {
-      assert.equal((await fetch(base + asset)).status, 200);
-    }
-    assert.equal((await fetch(`${base}/server.js`)).status, 404);
-    assert.equal(
-      (await request({ headers: { Host: "other.example" } })).statusCode,
-      400,
-    );
-    assert.equal((await request({ path: "//[" })).statusCode, 404);
-    const api = await fetch(`${base}/api/state?check=1`);
-    assert.equal(api.status, 200);
-    assert.equal(api.headers.get("cache-control"), "no-store");
-    assert.equal(api.headers.get("x-content-type-options"), "nosniff");
-    assert.match(
-      api.headers.get("content-security-policy"),
-      /frame-ancestors 'none'/,
-    );
-    const mutation = await fetch(`${base}/api/state`, { method: "POST" });
-    assert.equal(mutation.status, 405);
-    assert.equal(mutation.headers.get("allow"), "GET");
     socket.end();
     await once(socket, "close");
     for (let i = 0; i < 30; i++) {
-      state = await (await fetch(`${base}/api/state`)).json();
+      state = app.snapshot();
       if (!state.connected) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -303,7 +247,7 @@ test("local TCP samples reach dashboard API with framing, validation and disconn
       const closed = once(noisy, "close");
       noisy.write("{}\n".repeat(700));
       await closed;
-      assert.equal((await fetch(`${base}/api/state`)).status, 200);
+      assert.equal(app.snapshot().count, 1);
     } finally {
       noisy.destroy();
     }

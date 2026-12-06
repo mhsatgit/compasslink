@@ -6,15 +6,13 @@
 ![Android](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)
 ![Connection](https://img.shields.io/badge/Connection-Secure%20local%20network-009688)
 
-**CompassLink** turns an Android phone into a customizable controller for Windows. Use it as a touchpad, keyboard, virtual Xbox controller, or tilt and gyro controller. The local dashboard renders the phone’s orientation in 3D and shows live sensor and controller diagnostics.
+**CompassLink** turns an Android phone into a customizable controller for Windows. Use it as a touchpad, keyboard, virtual Xbox controller, or tilt and gyro controller. The Windows app renders the phone’s orientation in 3D and shows live sensor and controller diagnostics.
 
 The companion connects directly to Windows over Wi-Fi, either device’s hotspot, USB tethering, or Bluetooth Classic. Pair once and reconnect automatically when the app is in the foreground. Normal operation works offline.
 
 ## Download for Users
 
-Get the matching **Windows x64 portable ZIP**, **Android APK**, and **SHA256SUMS.txt** when the release assets are published. Windows 11 x64 and Android 8 or later are required. The ZIP includes the desktop runtime and Bluetooth helper. Xbox and virtual USB keyboard and mouse use a separately installed signed Windows driver. [GitHub Releases](https://github.com/mhsatgit/CompassLink/releases)
-
-[Connect to your PC](#connect-to-your-pc) · [Play and edit](#play-and-edit-profiles) · [Windows input setup](#virtual-gamepad-setup) · [Build and test](#build-from-source-for-developers) · [Troubleshooting](#troubleshooting)
+Download **CompassLink-Setup.exe**, **CompassLink-Android-v1.0.0.apk**, and **SHA256SUMS.txt** from GitHub Releases when the signed release is available. CompassLink supports Windows 10 22H2 or Windows 11 on x64 and Android 8 or later. [GitHub Releases](https://github.com/mhsatgit/CompassLink/releases)
 
 ## Key Features
 
@@ -25,31 +23,30 @@ Get the matching **Windows x64 portable ZIP**, **Android APK**, and **SHA256SUMS
 - **Full-screen touch-look** — Drag in unused screen space to move the mouse while on-screen buttons and sticks keep their own gestures. Tune mouse sensitivity for slow aiming or fast turns.
 - **Tilt and gyro controls** — Recenter the phone and map motion to analog sticks, mouse aim, or steering keys. Adjust sensitivity, dead zones, smoothing, and axis inversion for each profile.
 - **Profile switching and play options** — Add a one-touch profile switch, choose system rotation or a fixed orientation, and enable optional touch haptics.
-- **Local diagnostics** — Check profile synchronization, held inputs, and virtual gamepad output. The dashboard shows commanded state alongside Windows XInput readback.
+- **Local diagnostics** — Check profile synchronization, held inputs, and virtual gamepad output. Controller Diagnostics shows commanded state alongside Windows XInput readback.
 
 ## Tech Stack
 
-| Category         | Technology                                        | Purpose                                                                    |
-| ---------------- | ------------------------------------------------- | -------------------------------------------------------------------------- |
-| Android app      | Kotlin, Android SensorManager                     | Touch layouts, motion processing, profile storage, and sensor acquisition  |
-| Dashboard        | JavaScript, HTML Canvas, CSS                      | 3D orientation, telemetry, and controller diagnostics                      |
-| Desktop receiver | Node.js and TLS                                   | Authenticated LAN receiver, Windows input routing, and local dashboard API |
-| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2            | Keyboard and mouse output, virtual USB devices, and XInput readback        |
-| Transport        | TCP/TLS, mDNS/DNS-SD                              | Secure pairing, discovery, and streaming over a local IP network           |
-| Android build    | Android Gradle Plugin, Gradle, Android Studio JBR | APK builds and verification                                                |
+| Category         | Technology                                        | Purpose                                                                   |
+| ---------------- | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| Android app      | Kotlin, Android SensorManager                     | Touch layouts, motion processing, profile storage, and sensor acquisition |
+| Windows app      | WPF, .NET 10, Windows x64                         | 3D orientation, pairing, telemetry, settings and input diagnostics        |
+| Desktop receiver | Node.js, TLS and private process pipes            | Authenticated phone transport and Windows input routing                   |
+| Windows input    | C#, PowerShell, HIDMaestro, usbip-win2            | Keyboard and mouse output, virtual USB devices, and XInput readback       |
+| Transport        | TCP/TLS, mDNS/DNS-SD                              | Secure pairing, discovery, and streaming over a local IP network          |
+| Android build    | Android Gradle Plugin, Gradle, Android Studio JBR | APK builds and verification                                               |
 
 ## Getting Started
 
 ### Connect to your PC
 
-1. Download and install the Android release APK. Keep the same signing identity for in-place updates.
-2. Extract the entire Windows ZIP to a folder you own. Run **CompassLink.exe**. Choose **Open dashboard** if the browser does not open automatically.
-3. Join the phone and PC to the same Wi-Fi network. The PC can also use Ethernet on that network. For a direct link, use a mobile hotspot or USB tethering as described below.
-4. Open the [local dashboard](http://127.0.0.1:8000). The **Devices** section shows the first pairing invitation when the receiver is ready. To open another invitation, choose **Pair new phone**.
-5. In Android, open the **Connect** tab. On **Connections**, scan the QR code or choose **Enter pairing code** and type the eight case-sensitive characters displayed on the PC. Pairing starts automatically and both screens show the connection when it is ready.
-6. In Android, open **Controllers** to play or **Sensors** to stream. Windows supports software keyboard and mouse output. Set up the [virtual USB helper](#virtual-gamepad-setup) for Xbox profiles or games that require USB keyboard and mouse input.
+1. Install the CompassLink APK on Android.
+2. Run **CompassLink-Setup.exe** on Windows. Choose an installation folder and approve the virtual input driver setup if you want Xbox or USB HID keyboard and mouse output. Setup verifies an existing compatible driver and installs the bundled driver only when required.
+3. Launch **CompassLink** from Setup or the Start Menu. In Windows **Devices**, choose **Pair new phone**.
+4. Open **Connect** in the Android app and scan the QR code. You can also enter the case-sensitive, eight-character pairing code before it expires. Keep the phone and PC on the same reachable network, or use Bluetooth when it is available.
+5. Open **Controllers** on Android, select a profile, and tap **Play**.
 
-Close the launcher to stop the receiver. To remove a portable copy, close it and delete the extracted folder. Receiver identity and saved phones stay in `%LOCALAPPDATA%\CompassLink` for future updates.
+CompassLink starts and stops its receiver with the app. The default install keeps the application, virtual USB helper and uninstaller under `C:\Program Files\CompassLink`. To remove CompassLink, use **Installed apps** in Windows Settings. Setup preserves saved phones and receiver settings by default. Its optional cleanup applies to the current desktop user.
 
 ### Discovery and reconnect
 
@@ -68,7 +65,7 @@ Tap the gear next to **Connections** to open **Advanced connection settings**.
 
 ### Hotspot and USB tethering
 
-- **Android hotspot** — Turn on the phone’s hotspot and join it on Windows. Use the same QR or pairing code. If Windows classifies the hotspot as Public, check the [Windows Firewall](#windows-firewall) steps for that trusted adapter.
+- **Android hotspot** — Turn on the phone’s hotspot and join it on Windows. Use the same QR or pairing code. If Windows classifies the hotspot as Public, check the [Windows Firewall](#windows-firewall) guidance for that trusted adapter.
 - **Windows hotspot** — Turn on Mobile hotspot in Windows settings and join it from Android. Use the same QR or pairing code.
 - **USB tethering** — Connect a USB data cable and turn on **USB tethering** in Android settings. Wait for the Windows network adapter to appear, then use the QR or pairing code. USB tethering creates an IP network over the cable. USB debugging is part of the separate legacy workflow.
 
@@ -76,33 +73,17 @@ Hotspot isolation, carrier tethering restrictions, VPN routing and Windows firew
 
 ### Bluetooth
 
-The portable launcher starts its Bluetooth Classic helper when a compatible Windows adapter is enabled. Pair in the Android app using the QR or code. CompassLink tries the IP connection first. Android may request Nearby Devices permission and show its first-time Bluetooth pairing prompt.
+CompassLink starts its Bluetooth Classic helper when a compatible Windows adapter is enabled. Pair in the Android app using the QR or code. CompassLink tries the IP connection first. Android may request Nearby Devices permission and show its first-time Bluetooth pairing prompt.
 
 Bluetooth can be less responsive or consistent for gaming. If aiming or button response feels uneven, try Wi-Fi, a hotspot, or USB tethering.
 
 ### Windows Firewall
 
-Open PowerShell in the extracted folder. Inspect adapters, rules and the receiver port.
-
-```powershell
-.\setup-network.ps1 -Action Inspect
-```
-
-If the TCP connection is blocked, use an administrator terminal to allow the bundled receiver on Private networks within the local subnet. Add **-Discovery** for mDNS and code discovery on UDP 5353 and 8766. Review the confirmation prompt before applying a rule. Rerun the setup after moving the extracted folder. For a source checkout, the script is under `scripts/`.
-
-```powershell
-.\setup-network.ps1 -Action Add -Discovery
-```
-
-For a trusted tethering or hotspot adapter classified as Public, explicitly name it with **-InterfaceAlias** and add **-AllowPublic**. Use **-Action Remove** with the same adapter and port to remove the rules created for that scope. Pass **-Discovery** when removing the discovery rule too. These commands leave the Windows network classification intact. If TCP 8766 is in use, set **COMPASSLINK_NETWORK_PORT** before starting the server and pass the same number to the firewall script with **-Port**.
+Setup can allow the bundled receiver to accept local TCP connections on port 8766 and UDP discovery on ports 5353 and 8766. The rules apply to the receiver executable on Private and Domain networks within the local subnet. For a trusted hotspot or USB tethering adapter, you can select the Private network profile in Windows Settings. If a managed firewall blocks multicast, try QR pairing or Bluetooth.
 
 ### Start Streaming
 
-1. Open the [local dashboard](http://127.0.0.1:8000).
-2. On the phone, open **Sensors** and tap **Start streaming**. Keep CompassLink in the foreground.
-3. Rotate the phone to update the 3D model and telemetry. Expand **Quaternion details** for numerical readings.
-
-Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in the server terminal to stop the desktop receiver.
+On Android, open **Sensors** and start streaming. Select **Motion** in the Windows app to see live orientation, pitch, yaw, roll, sample rate and calibration health. Drag the phone model or focus it and use the arrow keys. Use **Reset view** or press Home to reset the view.
 
 ### Play and Edit Profiles
 
@@ -114,7 +95,7 @@ Tap **Stop streaming** on the phone to pause sensor updates. Press **Ctrl+C** in
 - Built-in motion profiles use their existing layout-level motion settings, including **Recenter** and optional shoulder-button activation. Custom layouts can also add individual gyroscopes with their own sensors, activation and bindings.
 - Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The orientation icon in the tools cycles through system rotation, portrait, and landscape. Paused options follow device rotation.
 - Drag the white preview handle down to collapse the preview or up to reopen it. Tapping the handle also works. In landscape, use the navigation menu to switch between labels and icons.
-- In **Input bindings**, choose a slot and select **Capture keyboard or mouse**. Press a supported key or mouse button on an input device connected to the phone, or enter the displayed code in **Capture a controller binding** on the PC dashboard. The dashboard captures one event while its capture button is focused.
+- In **Input bindings**, choose a slot and select **Capture keyboard or mouse**. Press a supported key or mouse button on an input device connected to the phone, or enter the displayed code in **Controller → Capture key or mouse button** in the Windows app. Start capture and press a key or click the capture area while it has focus.
 - Choose **Caps Lock** in the keyboard binding list to toggle the Windows keyboard state with a normal key pulse.
 - Use **More → Export profile bundle** to include a custom profile and its switch targets in one file. **Import JSON** accepts a single profile or a bundle. The editor’s **Show saved control colours** option displays personal colours while keeping the default palette available.
 - If the library cannot be read, use **Recover saved profiles** to export its original contents or reset it after preserving a backup.
@@ -162,15 +143,17 @@ Universal motion profiles use profile schema 6. The current receiver supports th
 
 ### Virtual Gamepad Setup
 
-For games that read input from devices, CompassLink uses a virtual USB keyboard and relative mouse. The same Windows helper also supports Xbox profiles. Some games read mouse movement directly from the device through Windows Raw Input. [Microsoft Raw Input documentation](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/taking-advantage-of-high-dpi-mouse-movement)
+Windows Setup can install the signed **usbip-win2** host controller using HIDMaestro. Approve the driver step in Setup. If it fails or Windows requires a restart, open **Settings → Verify driver** or **Repair driver** in CompassLink and check the driver verification log.
 
-For first setup, follow the signed USB/IP driver’s Windows installation instructions and approve the installation yourself. Then choose **Start virtual USB input** in CompassLink and approve the Windows elevation prompt. [USB/IP driver](https://github.com/vadimgrn/usbip-win2)
+Select **Enable virtual USB** in CompassLink and approve Windows elevation when you need Xbox or virtual USB keyboard/mouse. HIDMaestro requires this approval for device creation in each CompassLink session. Software keyboard and mouse profiles can use the standard Windows input engine immediately. If Play was already open on Android, end the session and tap **Play** again.
 
-Connect the phone through the Android Connect tab, then enter Play Mode. For a keyboard profile with full-screen touch-look, check that the dashboard’s **Windows input engine** says **CompassLink Virtual USB HID Keyboard and Mouse connected**. If the profile was already playing when you started the helper, end its session, then select it and tap **Play** again. For an Xbox profile, check **Virtual Gamepad** on the dashboard or run `joy.cpl`.
+Open **Controller** to see commanded Xbox output and Windows XInput readback. When the virtual USB keyboard and mouse are in use, the Windows input panel identifies the USB HID backend. [Virtual device privilege requirements](https://hidmaestro.org/docs/reference/driver-install-and-signing/)
 
 ## Build from Source for Developers
 
-Install Node.js 18 or later and run `npm ci` then `npm start` from the repository root. The Windows release builder bundles Node.js 24.19.0 and publishes the Bluetooth and USB helpers with the pinned .NET 10 SDK. For a source session, run `npm run build:bluetooth` to build the optional Bluetooth helper, or `npm run start:gamepad` and approve elevation to run the virtual USB helper with the driver already installed.
+Install Node.js 18 or later and run npm ci. Build the native offline installer with npm run build:windows. See [Windows and Android release builds](docs/release.md) for toolchain, signing and verification details.
+
+For receiver-only development, `npm start` launches the headless Node.js receiver in the current terminal. Use the installed Windows app for pairing, settings, and live diagnostics.
 
 ### Develop in Android Studio
 
@@ -223,10 +206,10 @@ Android Studio resolves Gradle and Android dependencies from the configured repo
 
 | Path                                                     | Purpose                                                                           |
 | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `apk/`                                                   | Android debug test APK and checksum                                               |
+| `dist/CompassLink-V1.0.0/`                               | Generated Windows installer, Android APKs, licenses, and checksums                |
 | `android/app/src/`                                       | Android UI, profile editor, touch and motion processing, transport, and JVM tests |
-| `pc/server.js`, `pc/network/`                            | Local HTTP dashboard, secure TCP receiver, pairing, and discovery                 |
-| `pc/dashboard.js`, `pc/orientation.js`                   | Dashboard rendering, quaternion math, and telemetry                               |
+| pc/server.js, pc/network/                                | Sensor receiver, authenticated Android transport, pairing and discovery           |
+| pc/windows/desktop/, pc/desktop-ipc.js                   | Native UI, local diagnostics and private process IPC                              |
 | `pc/controller.js`, `pc/windows-input.js`, `pc/gamepad/` | Input validation, routing, and Windows output state                               |
 | `pc/windows/`                                            | Native Windows input and virtual-device helpers                                   |
 | `scripts/`                                               | Android builds and connections, Windows runtime setup, and cleanup                |
@@ -234,22 +217,17 @@ Android Studio resolves Gradle and Android dependencies from the configured repo
 
 ## Connection security
 
-The receiver uses a persistent installation identity and TLS public-key pinning. QR pairing uses the full fingerprint and a short-lived, single-use ticket. Typed-code pairing uses OPAQUE bound to the PC’s TLS public key. After either flow, Android stores the verified fingerprint and encrypts its credential with an Android Keystore key. Windows stores the identity and hashed credential verifiers in the current user’s `%LOCALAPPDATA%\CompassLink` directory. The dashboard requires loopback, same-origin management requests and a CSRF token. See [connection architecture, protocol and verification](docs/phase-5-network.md).
+The receiver uses a persistent installation identity and TLS public-key pinning. QR pairing uses the full fingerprint and a short-lived, single-use ticket. Typed-code pairing uses OPAQUE bound to the PC’s TLS public key. After either flow, Android stores the verified fingerprint and encrypts its credential with an Android Keystore key. Windows stores the identity and hashed credential verifiers in the current user’s `%LOCALAPPDATA%\CompassLink` directory. The Windows interface manages the receiver over inherited local process pipes. See the [transport protocol](docs/transport.md).
 
 ## Streaming Behavior
 
-Orientation and accelerometer listeners request a 20 ms interval. The gyro listener requests 10 ms when needed for motion. The dashboard shows measured sensor event rates, which depend on the phone. Telemetry sends the latest sample on a roughly 20 ms cadence. Touch-look reports use a separate ordered path so dashboard polling does not set the pointer update rate.
+Orientation and accelerometer listeners request a 20 ms interval. The gyro listener requests 10 ms when needed for motion. The Motion page shows measured sensor event rates, which depend on the phone. Telemetry sends the latest sample on a roughly 20 ms cadence. Touch-look reports use a separate ordered path so diagnostic refresh does not set the pointer update rate.
 
-Android sends newline-delimited JSON over TLS 1.2 or later on TCP `8766` by default. The dashboard listens only on `127.0.0.1:8000`. The legacy ADB receiver listens only on `127.0.0.1:8765`. Orientation samples use normalized `[x, y, z, w]` quaternions on the PC. The rotation-vector sensor can provide magnetic heading. The game rotation sensor reports relative heading and can drift. Recenter adjusts the relative motion reference while keeping the absolute phone model intact. The dashboard sample age measures elapsed time since PC receipt.
+Android sends newline-delimited JSON over TLS 1.2 or later on TCP `8766` by default. The legacy ADB receiver listens only on `127.0.0.1:8765`. Orientation samples use normalized `[x, y, z, w]` quaternions on the PC. The rotation-vector sensor can provide magnetic heading. The game rotation sensor reports relative heading and can drift. Recenter adjusts the relative motion reference while keeping the absolute phone model intact. The displayed sample age measures elapsed time since PC receipt.
 
-## API Endpoints
+## Desktop receiver interface
 
-The dashboard and API listen on `127.0.0.1:8000`.
-
-| Method | Endpoint     | Description                                                 |
-| ------ | ------------ | ----------------------------------------------------------- |
-| GET    | `/`          | Dashboard with the live phone model and connection guidance |
-| GET    | `/api/state` | Read-only sensor, motion, connection, and controller state  |
+The Windows app owns the receiver process and exchanges versioned, bounded JSON messages over its standard input and output. Local pairing, settings, binding capture and diagnostics use this channel. Android continues to use the existing authenticated TLS transport.
 
 ## Running Tests and Maintenance
 
@@ -298,15 +276,15 @@ Remove-Item Env:COMPASSLINK_NATIVE_GAMEPAD_TEST
 
 - **No nearby PCs** — Confirm local connections are enabled, then try scanning the QR code or try Bluetooth. If pairing still times out, check the Windows Firewall rule, the selected adapter, and any guest-network or hotspot isolation.
 - **Identity verification failed or the phone was revoked** — Open a new pairing window on the PC and pair again.
-- **Connected, but no Windows input** — Check that the profile synchronized and that the required Windows input backends are ready. **Connect → Diagnostics** shows TLS and network status. The dashboard reports controller and profile readiness separately.
+- **Connected, but no Windows input** — Check that the profile synchronized and that the required Windows input backends are ready. **Connect → Diagnostics** shows TLS and network status. Controller Diagnostics reports controller and profile readiness separately.
 - **Virtual gamepad stays inactive** — Verify the driver and helper, then check that an XInput slot is available.
-- **A game ignores keyboard or mouse input** — Start the Windows helper before Play Mode. Check that the dashboard reports **Virtual USB HID Keyboard and Mouse connected**. Restart an older helper to enable USB mouse output. When using software input, launch the game and receiver normally so they run at the same privilege level.
+- **A game ignores keyboard or mouse input** — Choose **Enable virtual USB** before Play Mode. Confirm that Controller Diagnostics reports **Virtual USB HID Keyboard and Mouse connected**. When using software input, launch the game and receiver normally so they run at the same privilege level.
 - **Motion output is idle** — Check sensor availability, the active mapping, and the gyro enable control. Tap **Recenter** to capture a new neutral pose.
 - **The app behaves like an earlier build** — Deploy again with Android Studio's **Run** button, then reconnect. If you generated an APK for manual installation, use `-Reinstall`.
 
 ## Known Limitations
 
-- The portable Windows package targets x64. Virtual Xbox output depends on the signed USB/IP driver and a free XInput slot. Game and anti-cheat compatibility varies.
+- The Windows installer targets x64. Virtual Xbox output depends on the signed USB/IP driver and a free XInput slot. Game and anti-cheat compatibility varies.
 - Gyroscope and orientation features depend on the phone’s sensors. Bluetooth Classic can have more variable latency than an IP connection.
 - Guest networks, some hotspots and VPNs can block discovery or peer connections. Direct IP pairing still requires a reachable receiver address.
 

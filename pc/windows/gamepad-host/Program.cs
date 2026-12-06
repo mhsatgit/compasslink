@@ -24,6 +24,8 @@ internal static class Program
             return 1;
         }
         using var identity = WindowsIdentity.GetCurrent();
+        if (args is ["--driver-status" or "--driver-verify" or "--driver-install"])
+            return await DriverSetup.Run(args[0], identity);
         if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) || identity.User is null)
         {
             Console.Error.WriteLine("Start the gamepad helper with administrator privileges.");
@@ -31,6 +33,7 @@ internal static class Program
         }
 
         Environment.SetEnvironmentVariable("HIDMAESTRO_KEEP_TRANSPORT", "1");
+        if (args is ["--remove-current-user-data"]) return UserDataCleanup.Run();
         using var context = new HMContext(HMBackend.Usbip);
         if (args.Length == 2 && args[0] == "--verify-keyboard")
         {
@@ -46,10 +49,11 @@ internal static class Program
         using var parent = args.Length == 2 && args[0] == "--parent"
             ? Process.GetProcessById(int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture)) : null;
         if (parent?.HasExited == true) return 0;
+        string owner = parent == null ? identity.User.Value : ProcessOwner.Of(parent);
         using var stopped = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; stopped.Cancel(); };
-        var gamepad = RunGamepad(identity.User.Value, context, profile, stopped.Token);
-        var keyboard = KeyboardHost.Run(identity.User.Value, context, stopped.Token);
+        var gamepad = RunGamepad(owner, context, profile, stopped.Token);
+        var keyboard = KeyboardHost.Run(owner, context, stopped.Token);
         if (parent == null) await Task.WhenAny(gamepad, keyboard);
         else await Task.WhenAny(gamepad, keyboard, parent.WaitForExitAsync(stopped.Token));
         stopped.Cancel();

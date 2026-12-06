@@ -53,7 +53,6 @@ async function setup(t, options = {}) {
   const engine = new TestEngine();
   let authorization = { token, mode: "usb" };
   const app = createCompassServer({
-    httpPort: 0,
     sensorPort: 0,
     engine,
     gamepad: new TestGamepad(),
@@ -61,15 +60,14 @@ async function setup(t, options = {}) {
     ...options,
   });
   t.after(() => app.close());
-  const { httpPort, sensorPort } = await app.start();
+  const { sensorPort } = await app.start();
   return {
     app,
     engine,
     authorize: (grant) => {
       authorization = grant;
     },
-    state: async () =>
-      (await fetch(`http://127.0.0.1:${httpPort}/api/state`)).json(),
+    state: app.snapshot,
     phone: async (version = 1) => {
       const socket = net.createConnection(sensorPort, "127.0.0.1");
       await once(socket, "connect");
@@ -258,10 +256,14 @@ test("emergency neutral waits for both backends, drops interim input and keeps t
   );
   await observedRequest;
   releaseKeys(true);
+  const beforeInterim = state().controller.dropped;
   edge(9, "key", "DOWN");
   const clearing = await waitForState(
     state,
-    (sample) => sample.held.length === 0 && sample.axis === null,
+    (sample) =>
+      sample.dropped > beforeInterim &&
+      sample.held.length === 0 &&
+      sample.axis === null,
   );
   assert.deepEqual(clearing.controller.hybrid.digitalOwners, {});
   assert.equal(acknowledged, false);
@@ -1014,29 +1016,36 @@ test("a later clean keyboard release lets the next profile recover after an inpu
 test("an initial hybrid profile waits for USB devices to arm before accepting input", async (t) => {
   const engine = new TestEngine();
   let confirm;
+  let resets = 0;
   engine.arm = () =>
     new Promise((resolve) => {
       confirm = resolve;
     });
   engine.release = async () => {
-    assert.fail("Initial device startup is not a reset");
+    resets++;
+    return true;
   };
   const { phone, state } = await setup(t, { engine });
   const client = await phone(5);
   await client.request("start", 0, { outputMode: "hybrid", token });
   const profile = client.request("profile", 1, { profile: hybridProfile() });
   await waitForState(state, (result) => confirm && !result.synchronized);
+  const beforeArming = state().controller.dropped;
   client.send("input", 2, {
     revision: 1,
     control: "key",
     slot: "press",
     action: "DOWN",
   });
-  assert.equal((await state()).controller.synchronized, false);
+  const arming = await waitForState(
+    state,
+    (result) => result.dropped > beforeArming,
+  );
+  assert.equal(arming.controller.synchronized, false);
   confirm(true);
   assert.equal((await profile).type, "controller.profile.ready");
   assert.ok(!engine.commands.includes("down W"));
-  engine.release = async () => true;
+  assert.equal(resets, 0, "Initial device startup is not a reset");
   client.socket.end();
 });
 

@@ -2,7 +2,6 @@ const { timingSafeEqual } = require("node:crypto");
 const { parseBinding } = require("./controller-profile");
 
 const OFFER_WINDOW_MS = 45_000;
-const MAX_BODY_BYTES = 512;
 const validCode = (code) =>
   typeof code === "string" && /^[0-9A-F]{8}$/.test(code);
 
@@ -49,32 +48,10 @@ function createInputCapture(readAuthorization) {
     socket.write('{"type":"capture.ready"}\n');
   }
 
-  async function submitCapture(req, res, host) {
-    const bytes = Number(req.headers["content-length"]);
-    if (
-      req.headers.origin !== `http://${host}` ||
-      req.headers["content-type"] !== "application/json"
-    ) {
-      res.writeHead(403).end();
-      return;
-    }
-    if (!Number.isInteger(bytes) || bytes < 1 || bytes > MAX_BODY_BYTES) {
-      res.writeHead(413).end();
-      return;
-    }
-    let data;
-    try {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch {
-      res.writeHead(400).end();
-      return;
-    }
+  function deliver(data) {
     const binding = parseBinding(data?.binding, "hold");
     if (!validCode(data?.code) || !binding) {
-      res.writeHead(400).end();
-      return;
+      return "invalid";
     }
     const current = offer;
     if (
@@ -85,17 +62,16 @@ function createInputCapture(readAuthorization) {
       current.socket.destroyed ||
       !authorized(current.socket, current.token, current.mode)
     ) {
-      res.writeHead(404).end();
-      return;
+      return "unavailable";
     }
     offer = undefined;
     current.socket.end(
       JSON.stringify({ type: "capture.binding", binding }) + "\n",
     );
-    res.writeHead(204).end();
+    return "accepted";
   }
 
-  return { offerCapture, submitCapture };
+  return { offerCapture, deliver };
 }
 
 module.exports = { createInputCapture };

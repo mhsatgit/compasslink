@@ -43,7 +43,7 @@ function Publish-Apk([string]$Source, [string]$Name) {
 
 & (Join-Path $root 'android/gradlew.bat') -p "$root/android" --no-daemon --console=plain :app:assembleRelease :app:lintRelease :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 Assert-Code 'Android release and debug builds, lint and JVM tests'
-$dist = Join-Path $root 'dist'
+$dist = Join-Path $root "dist/CompassLink-V$version"
 [void][IO.Directory]::CreateDirectory($dist)
 $pending = Join-Path $dist ('.' + [guid]::NewGuid().ToString('N') + '.apk')
 $unsigned = Join-Path $root 'android/app/build/outputs/apk/release/app-release-unsigned.apk'

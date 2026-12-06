@@ -85,11 +85,13 @@ class WindowsGamepad extends EventEmitter {
     pipe = accountPipe,
     supported = process.platform === "win32" && process.arch === "x64",
     helperInstruction = "Run npm run start:gamepad",
+    driverInstruction = "Install the signed USB/IP driver with the gamepad setup script.",
   } = {}) {
     super();
     this.pipe = pipe;
     this.supported = supported;
     this.helperInstruction = helperInstruction;
+    this.driverInstruction = driverInstruction;
     this.status = "unavailable";
     this.message = supported
       ? `${helperInstruction} to start the gamepad helper.`
@@ -263,7 +265,7 @@ class WindowsGamepad extends EventEmitter {
                 packet.installed ? "ready" : "installation required",
                 packet.installed
                   ? "The gamepad helper is ready for an Android connection."
-                  : "Install the signed USB/IP driver with the gamepad setup script.",
+                  : this.driverInstruction,
               );
             } else if (
               packet?.type === "ready" &&

@@ -12,7 +12,6 @@ profiles/
 outputs/
 dist/
 *.apk
-!/apk/CompassLink3D.apk
 *.aab
 *.exe
 *.msi
@@ -34,7 +33,6 @@ controller-authorization.json
 *.idsig
 *.pfx
 *.apk.sha256
-!/apk/CompassLink3D.apk.sha256
 *.p12
 *.trace
 controller-profiles.json

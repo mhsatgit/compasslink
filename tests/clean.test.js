@@ -47,7 +47,7 @@ test(
       ".tools/gamepad/HIDMaestro.Core.dll",
       ".tools/windows-input/InputEngine.dll",
       "profiles/controller-profiles.json",
-      "apk/CompassLink3D.apk",
+      "dist/CompassLink-V1.0.0/CompassLink-Setup.exe",
     ];
     for (const file of [...generated, ...retained]) write(file);
     const result = spawnSync(

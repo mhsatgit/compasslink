@@ -13,5 +13,6 @@
       <HintPath>../../../.tools/gamepad/HIDMaestro.Core.dll</HintPath>
     </Reference>
     <Compile Include="../gamepad-probe/XInput.cs" Link="XInput.cs" />
+    <Compile Include="../gamepad-probe/Probe.cs" Link="Probe.cs" />
   </ItemGroup>
 </Project>

@@ -659,7 +659,11 @@ function createController({
       label: control.label,
       key: describeBinding(binding),
       action: pointer ? "MOVE" : "SCROLL",
+      ...(pointer ? { dx: packet.dx, dy: packet.dy } : { ticks: packet.ticks }),
     });
+    session.lastPointer = pointer
+      ? { ...session.lastPointer, dx: packet.dx, dy: packet.dy }
+      : { ...session.lastPointer, ticks: packet.ticks };
     return true;
   }
 
@@ -1051,6 +1055,7 @@ function createController({
             legacy ? { control, key } : { control, slot, label, key },
         ),
         axis: active?.lastAxis ?? null,
+        pointer: active?.lastPointer ?? null,
         motion: profile?.motion
           ? {
               id: profile.motion.id,
