@@ -143,12 +143,17 @@ test(
   "SendInput emits a Caps Lock pulse before the controller button releases",
   { skip: !nativeSendInput, timeout: 25000 },
   async (t) => {
-    const engine = new WindowsInput();
+    const engine = new WindowsInput({
+      binary: process.env.COMPASSLINK_NATIVE_INPUT_BINARY,
+    });
     t.after(() => engine.close());
     engine.start();
     await waitFor(() => engine.ready, Boolean);
     assert.equal(await engine.arm(), true, engine.message);
-    assert.match(engine.message, /Windows software keyboard and mouse ready/);
+    assert.match(
+      engine.message,
+      /Windows software (?:keyboard and mouse|input) ready/,
+    );
     const pulse = setInterval(() => engine.send("alive"), 500);
     t.after(() => clearInterval(pulse));
     await verifyCapsLockPulses(

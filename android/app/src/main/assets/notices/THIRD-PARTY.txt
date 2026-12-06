@@ -1,0 +1,15 @@
+CompassLink Android third-party notices
+
+ZXing Core 3.4.1 — ZXing authors
+https://github.com/zxing/zxing/tree/zxing-3.4.1
+
+ZXing Android Embedded 4.3.0 — ZXing authors and Journey Mobile
+https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0
+
+AndroidX libraries — The Android Open Source Project
+https://github.com/androidx/androidx
+
+These libraries use the Apache License, Version 2.0. The license and
+upstream ZXing notices are included in this directory.
+
+The bundled OPAQUE client uses the MIT license. See pairing/OPAQUE-LICENSE.txt.

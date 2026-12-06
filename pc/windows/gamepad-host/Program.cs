@@ -43,11 +43,15 @@ internal static class Program
         context.LoadDefaultProfiles();
         var profile = context.GetProfile(Profile)
             ?? throw new InvalidOperationException("HIDMaestro's Xbox 360 profile is unavailable.");
+        using var parent = args.Length == 2 && args[0] == "--parent"
+            ? Process.GetProcessById(int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture)) : null;
+        if (parent?.HasExited == true) return 0;
         using var stopped = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; stopped.Cancel(); };
         var gamepad = RunGamepad(identity.User.Value, context, profile, stopped.Token);
         var keyboard = KeyboardHost.Run(identity.User.Value, context, stopped.Token);
-        await Task.WhenAny(gamepad, keyboard);
+        if (parent == null) await Task.WhenAny(gamepad, keyboard);
+        else await Task.WhenAny(gamepad, keyboard, parent.WaitForExitAsync(stopped.Token));
         stopped.Cancel();
         await Task.WhenAll(gamepad, keyboard);
         return 0;

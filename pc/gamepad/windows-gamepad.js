@@ -84,13 +84,15 @@ class WindowsGamepad extends EventEmitter {
   constructor({
     pipe = accountPipe,
     supported = process.platform === "win32" && process.arch === "x64",
+    helperInstruction = "Run npm run start:gamepad",
   } = {}) {
     super();
     this.pipe = pipe;
     this.supported = supported;
+    this.helperInstruction = helperInstruction;
     this.status = "unavailable";
     this.message = supported
-      ? "Start the gamepad helper with npm run start:gamepad."
+      ? `${helperInstruction} to start the gamepad helper.`
       : "Virtual Gamepad requires x64 Windows.";
     this.installed = null;
     this.generation = 0;
@@ -218,7 +220,7 @@ class WindowsGamepad extends EventEmitter {
             (offline || error.code === "EBUSY");
           failure ??= offline
             ? new Error(
-                "The gamepad helper is offline. Run npm run start:gamepad and retry.",
+                `The gamepad helper is offline. ${this.helperInstruction} and retry.`,
               )
             : error;
         });
@@ -354,7 +356,7 @@ class WindowsGamepad extends EventEmitter {
     link.neutralPromise = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         const error = new Error(
-          "The gamepad helper did not confirm neutral. Restart it with npm run start:gamepad.",
+          `The gamepad helper did not confirm neutral. ${this.helperInstruction} to restart it.`,
         );
         link.neutral(error);
         link.socket.destroy(error);

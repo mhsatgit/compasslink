@@ -10,8 +10,8 @@ const install = path.join(
   "../../.tools/bluetooth-host/BluetoothHost.exe",
 );
 
-async function startBluetooth(identity, connected) {
-  if (process.platform !== "win32" || !existsSync(install)) return null;
+async function startBluetooth(identity, connected, executable = install) {
+  if (process.platform !== "win32" || !existsSync(executable)) return null;
   const sockets = new Set();
   let accepted = 0;
   let rejected = 0;
@@ -37,7 +37,7 @@ async function startBluetooth(identity, connected) {
     server.once("error", reject);
     server.listen(0, loopback, resolve);
   });
-  const child = spawn(install, [String(server.address().port)], {
+  const child = spawn(executable, [String(server.address().port)], {
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
   });

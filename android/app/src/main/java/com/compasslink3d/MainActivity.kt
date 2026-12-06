@@ -298,6 +298,24 @@ class MainActivity : Activity() {
                 addView(connectionStatus)
                 addView(release)
                 addView(releaseStatus)
+                if (pad.modeControls().isNotEmpty() || profile.legacyOrientationChoice) {
+                    val modes = builderButton("Button modes") {
+                        val controls = pad.modeControls()
+                        choose("Button modes", controls.map {
+                            "${it.displayName} · ${pad.activation(it).title}"
+                        }) { choice ->
+                            val control = controls[choice]
+                            choose(control.displayName, ButtonActivation.entries.map { it.title }) { selected ->
+                                if (pad.activation(control) != ButtonActivation.entries[selected]) pad.changeMode(control)
+                            }
+                        }
+                    }
+                    addView(modes)
+                    modes.visibility = if (pad.modeControls().isEmpty()) View.GONE else View.VISIBLE
+                    pad.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        modes.visibility = if (pad.modeControls().isEmpty()) View.GONE else View.VISIBLE
+                    }
+                }
                 val retry = builderButton("Retry", icon = R.drawable.ic_controller_refresh) { manageOrRetry() }
                 controllerRetry = retry
                 addView(retry)
@@ -398,7 +416,8 @@ class MainActivity : Activity() {
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                     addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
                 }
-                addMovableAction(iconButton("Pause", R.drawable.ic_controller_pause) { setPlaying(false) }, "play-pause")
+                addMovableAction(iconButton("Pause", R.drawable.ic_controller_pause) { setPlaying(false) }, "play-pause",
+                    listOfNotNull(motionPanel?.view, universalPanel?.view, playStatus))
                 playSurface = this
             }, FrameLayout.LayoutParams(-1, -1))
             addView(options, FrameLayout.LayoutParams(-1, -1))

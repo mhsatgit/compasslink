@@ -28,6 +28,7 @@ const ASSETS = new Map([
   ["/", ["index.html", "text/html"]],
   ["/index.html", ["index.html", "text/html"]],
   ["/styles.css", ["styles.css", "text/css"]],
+  ["/compass.svg", ["compass.svg", "image/svg+xml"]],
   ["/dashboard.js", ["dashboard.js", "text/javascript"]],
   ["/binding-ui.js", ["binding-ui.js", "text/javascript"]],
   ["/devices.js", ["devices.js", "text/javascript"]],
@@ -389,15 +390,21 @@ function createCompassServer({
     },
   };
 }
-if (require.main === module) {
-  const app = createCompassServer({
+function createLocalReceiver({ network, ...options } = {}) {
+  return createCompassServer({
+    ...options,
     network: {
       port: Number(process.env.COMPASSLINK_NETWORK_PORT ?? 8766),
       enabledByDefault: true,
       bluetoothEnabled: true,
       broadcastDiscovery: true,
+      ...network,
     },
   });
+}
+
+if (require.main === module) {
+  const app = createLocalReceiver();
   app
     .start()
     .then(() => {
@@ -411,4 +418,4 @@ if (require.main === module) {
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => app.close());
 }
-module.exports = { createCompassServer, parsePacket };
+module.exports = { createCompassServer, createLocalReceiver, parsePacket };

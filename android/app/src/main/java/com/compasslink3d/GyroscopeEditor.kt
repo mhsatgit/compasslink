@@ -208,11 +208,6 @@ internal class GyroscopeEditor(
         }
         form.note(if (orientation) "Hold the phone in your neutral position. Devices with relative heading only need calibration in Play Mode."
             else "Rest the phone on a stationary surface while the gyroscope bias is measured.")
-        form.content(status)
-        for (i in labels.indices) {
-            form.content(labels[i])
-            form.content(bars[i])
-        }
         form.content(context.actionRow(
             context.builderButton(if (orientation) "Set neutral" else "Calibrate bias", icon = R.drawable.ic_controller_gyroscope) { beginCalibration() },
             context.builderButton("Clear calibration") {
@@ -221,6 +216,11 @@ internal class GyroscopeEditor(
                 preview(processor)
             },
         ))
+        form.content(status)
+        for (i in labels.indices) {
+            form.content(labels[i])
+            form.content(bars[i])
+        }
         val update = object : Runnable {
             override fun run() {
                 val state = processor.status(SystemClock.elapsedRealtimeNanos())

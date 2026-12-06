@@ -188,11 +188,11 @@ internal class ControllerTouchEngine(
         }
     }
 
-    fun clear(notify: Boolean) {
+    fun clear(notify: Boolean, resetModes: Boolean = true) {
         contacts.clear()
         switchContacts.clear()
         owners.clear()
-        modes.clear()
+        if (resetModes) modes.clear()
         latched.clear()
         vectors.clear()
         tiltControl = null

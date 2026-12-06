@@ -53,7 +53,10 @@ if ($AllowPublic -and !$InterfaceAlias) {
 if ($InterfaceAlias -and !(Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -eq $InterfaceAlias })) {
     throw "No adapter matches '$InterfaceAlias'. Run -Action Inspect for adapter names."
 }
-$program = (Get-Command node.exe -CommandType Application).Source
+$bundledNode = Join-Path $PSScriptRoot 'runtime/node.exe'
+$program = if (Test-Path -LiteralPath $bundledNode -PathType Leaf) {
+    (Resolve-Path -LiteralPath $bundledNode).Path
+} else { (Get-Command node.exe -CommandType Application).Source }
 $params = @{
     Group = $group
     Direction = 'Inbound'

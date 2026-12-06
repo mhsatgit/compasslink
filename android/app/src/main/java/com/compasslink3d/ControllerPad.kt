@@ -283,9 +283,17 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     fun releaseAll(notify: Boolean = true) {
         removeCallbacks(releaseAccessibility)
         accessibleActuation = View.NO_ID
-        touch.clear(notify && ready)
+        touch.clear(notify && ready, resetModes = false)
         scheduleMotionExpiry()
         invalidate()
+    }
+
+    fun modeControls() = models.filter { it.style.visible && it.buttonActivationIn(mode) && it.settings.button.showModeSwitch }
+
+    fun activation(control: LayoutControl) = touch.activation(control)
+
+    fun changeMode(control: LayoutControl) {
+        if (touch.switchMode(control)) invalidate()
     }
 
     fun updateTilt(angle: Double) {
@@ -306,12 +314,19 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         releaseAll()
         touch.controls = physical.filterNot { it.model.gyroscope?.activation == GyroEnable.ALWAYS }
         touch.modeSwitches = viewport?.let { area ->
-            val centers = physical.map { it.box.center }
+            val reserved = physical.associateWith { item ->
+                val fraction = when (item.model.type) {
+                    ControlType.BUTTON -> .65
+                    else -> 1.0
+                }
+                item.box.copy(width = item.box.width * fraction, height = item.box.height * fraction)
+            }
             buildList<Pair<PhysicalControl, ControlBox>> {
                 for (item in physical) {
                     if (!item.model.buttonActivationIn(mode) || !item.model.settings.button.showModeSwitch) continue
-                    val bounds = area.modeSwitch(item.box, density, centers, map { it.second })
-                    if (bounds.width > 0) add(item to bounds)
+                    val neighbors = reserved.filterKeys { it !== item }.values.toList()
+                    val bounds = area.modeSwitch(item.box, density, neighbors, map { it.second }) ?: continue
+                    add(item to bounds)
                 }
             }
         }.orEmpty()

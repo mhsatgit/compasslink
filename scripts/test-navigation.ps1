@@ -1,4 +1,8 @@
-param([string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview, [switch]$QrScanner, [switch]$ConnectionSettings, [switch]$EditorGeometry, [switch]$ButtonSettings)
+param(
+    [string]$Serial, [switch]$Gyroscope, [switch]$VerifyPreview, [switch]$QrScanner,
+    [switch]$ConnectionSettings, [switch]$EditorGeometry, [switch]$ButtonSettings,
+    [switch]$PackagedFlow, [string]$EvidenceDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/toolchain.ps1"
@@ -120,15 +124,75 @@ function Scroll-Screen([switch]$Up) {
     Start-Sleep -Milliseconds 450
 }
 
-function Reveal-Action([string]$Label, [switch]$StartsWith) {
-    for ($step = 0; $step -lt 3; $step++) {
+function Reveal-Action([string]$Label, [switch]$StartsWith, [switch]$Up) {
+    for ($step = 0; $step -lt 8; $step++) {
         if (Read-Screen | Where-Object {
             if ($StartsWith) { $_.text -like "$Label*" }
             else { $_.text -eq $Label }
         }) { return }
-        Scroll-Screen
+        Scroll-Screen -Up:$Up
     }
     [void](Find-Action $Label -StartsWith:$StartsWith)
+}
+
+function Capture-Phase([string]$Name) {
+    if (!$EvidenceDirectory) { return }
+    [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
+    $path = Join-Path (Resolve-Path -LiteralPath $EvidenceDirectory).Path "$Name.png"
+    $capture = Start-Process -FilePath $adb -ArgumentList ($device + @('exec-out', 'screencap', '-p')) `
+        -RedirectStandardOutput $path -PassThru -Wait -WindowStyle Hidden
+    if ($capture.ExitCode) { throw "Could not capture $Name." }
+}
+
+if ($PackagedFlow) {
+    if (!$Serial) { throw 'Pass the phone serial when testing the packaged receiver.' }
+    $dashboard = 'http://127.0.0.1:8000'
+    if (& $adb @device reverse --list) { throw 'Remove ADB port forwarding before checking secure IP transport.' }
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $devices = Invoke-RestMethod "$dashboard/api/devices"
+        if ($devices.active.transport -eq 'network') { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($devices.active.transport -ne 'network') { throw 'Open Connect and select the saved PC using the secure IP connection.' }
+    if ($EvidenceDirectory) {
+        Reveal-Action 'Connections' -Up
+        Capture-Phase 'android-connected'
+    }
+    Tap 'Sensors'
+    Tap 'Start streaming'
+    try {
+        $initial = Invoke-RestMethod "$dashboard/api/state"
+        Start-Sleep -Seconds 2
+        $next = Invoke-RestMethod "$dashboard/api/state"
+        if (!$next.connected -or $next.count -le $initial.count -or $null -eq $next.age -or $next.age -gt 1) {
+            throw 'The packaged receiver did not receive fresh physical sensor samples.'
+        }
+        Write-Output "Secure sensor streaming passed. Samples increased from $($initial.count) to $($next.count)."
+        Capture-Phase 'android-sensors'
+    } finally {
+        # The continuously updated sensor labels prevent an idle hierarchy dump during streaming.
+        & $adb @device shell input keyevent KEYCODE_HOME
+        & $adb @device shell am start -W -n com.compasslink3d/.MainActivity | Out-Null
+    }
+    [void](Find-Action 'Start streaming')
+    Write-Output 'Backgrounding Android stopped live streaming.'
+    Tap 'Controllers'
+    Capture-Phase 'android-controller-library'
+    Tap 'Play'
+    [void](Find-Action 'Pause')
+    $controller = (Invoke-RestMethod "$dashboard/api/state").controller
+    if (!$controller.active -or !$controller.profileRevision -or $controller.connectionMode -ne 'network') {
+        throw 'Play did not synchronize a controller profile with the secure packaged receiver.'
+    }
+    Capture-Phase 'android-play'
+    Back
+    Tap 'Release All Inputs'
+    [void](Find-Action 'Windows confirmed that all inputs were released. The controller is paused.')
+    Capture-Phase 'android-release-all'
+    Tap 'End session'
+    Tap 'Connect'
+    Write-Output 'Packaged Android to Windows play, pause and confirmed release passed.'
+    return
 }
 
 if ($ConnectionSettings) {
@@ -147,20 +211,27 @@ if ($ConnectionSettings) {
     }
     Tap 'Advanced connection settings'
     Tap 'Connect by IP address'
-    $fields = @(Read-Screen | Where-Object { $_.class -eq 'android.widget.EditText' })
-    if ($fields.Count -ne 3 -or $fields[1].text -ne '8766') {
-        throw 'Direct connect must show IP address, port 8766, and pairing code fields.'
+    $required = @('PC IPv4 address', 'Port', 'Case-sensitive pairing code')
+    $visible = @()
+    $defaultPort = $false
+    for ($step = 0; $step -lt 3; $step++) {
+        $form = Read-Screen
+        $visible += $form.text
+        $defaultPort = $defaultPort -or ($null -ne ($form | Where-Object { $_.class -eq 'android.widget.EditText' -and $_.text -eq '8766' }))
+        if ($defaultPort -and !($required | Where-Object { $_ -notin $visible })) { break }
+        if ($step -lt 2) { Scroll-Screen }
     }
+    if (!$defaultPort -or ($required | Where-Object { $_ -notin $visible })) {
+        throw "The direct IP form must expose all three fields and port 8766. Observed: $(($visible | Where-Object { $_ } | Select-Object -Unique) -join ', ')"
+    }
+    Capture-Phase 'android-direct-ip'
     Tap 'Cancel'
     Tap 'Advanced connection settings'
     Tap 'Legacy ADB'
     [void](Find-Action 'Legacy ADB')
     Tap 'Done'
     [void](Find-Action 'Scan QR code')
-    for ($step = 0; $step -lt 3; $step++) {
-        if (Read-Screen | Where-Object { $_.text -eq 'Connection help' }) { break }
-        Scroll-Screen
-    }
+    Reveal-Action 'Connection help'
     Tap 'Connection help'
     Tap 'Bluetooth performance'
     [void](Find-Action 'Bluetooth may be less responsive or consistent for gaming. For smoother control, try Wi-Fi, a mobile hotspot, or USB tethering. USB tethering performed especially well during our testing.')
@@ -184,7 +255,7 @@ if ($QrScanner) {
     return
 }
 
-if ($Gyroscope) {
+if ($Gyroscope -or $VerifyPreview) {
     # Start on Connect in portrait. This draft is discarded at the end.
     $dot = [char]0xB7
     [void](Find-Action 'Scan QR code')
@@ -192,51 +263,57 @@ if ($Gyroscope) {
     Tap 'New profile'
     Tap 'Create'
     Tap 'Add control'
+    Reveal-Action 'Gyroscope'
     Tap 'Gyroscope'
     Tap 'Open editor tools'
-    Tap 'Input bindings'
-    Tap 'Axis mappings'
-    Tap "Pitch $dot 0 mappings"
-    Tap 'Positive direction'
-    Tap 'Add mapping'
-    Tap 'Mouse movement'
-    Tap 'X'
-    Tap 'Cancel'
-    [void](Find-Action 'Motion output')
-    Back
-    [void](Find-Action 'Unassigned')
-    Tap 'Add mapping'
-    Tap 'Mouse movement'
-    Tap 'X'
-    Tap 'Apply'
-    [void](Find-Action "Mouse movement $dot X $dot +")
-    Back
-    Back
-    [void](Find-Action "Pitch $dot 1 mapping")
-    Back
-    Back
-    Tap 'Undo and redo'
-    Tap 'Undo'
-    Tap 'Input bindings'
-    Tap 'Axis mappings'
-    [void](Find-Action "Pitch $dot 0 mappings")
-    Back
-    Back
-    Tap 'Undo and redo'
-    Tap 'Redo'
-    Tap 'Input bindings'
-    Tap 'Axis mappings'
-    [void](Find-Action "Pitch $dot 1 mapping")
-    Back
-    Back
+    if ($Gyroscope) {
+        Tap 'Input bindings'
+        Tap 'Axis mappings'
+        Tap "Pitch $dot 0 mappings"
+        Tap 'Positive direction'
+        Tap 'Add mapping'
+        Tap 'Mouse movement'
+        Tap 'X'
+        Tap 'Cancel'
+        [void](Find-Action 'Motion output')
+        Back
+        [void](Find-Action 'Unassigned')
+        Tap 'Add mapping'
+        Tap 'Mouse movement'
+        Tap 'X'
+        Tap 'Apply'
+        [void](Find-Action "Mouse movement $dot X $dot +")
+        Back
+        Back
+        [void](Find-Action "Pitch $dot 1 mapping")
+        Back
+        Back
+        Tap 'Undo and redo'
+        Tap 'Undo'
+        Tap 'Input bindings'
+        Tap 'Axis mappings'
+        [void](Find-Action "Pitch $dot 0 mappings")
+        Back
+        Back
+        Tap 'Undo and redo'
+        Tap 'Redo'
+        Tap 'Input bindings'
+        Tap 'Axis mappings'
+        [void](Find-Action "Pitch $dot 1 mapping")
+        Back
+        Back
+        Write-Output 'Passed gyroscope add, nested axis navigation, Cancel, Apply, undo and redo.'
+    }
     if ($VerifyPreview) {
         Tap 'Input bindings'
         Tap 'Calibration and live preview'
-        Tap 'Set neutral' -StartsWith
+        Reveal-Action 'Set neutral'
+        Tap 'Set neutral'
         $preview = Read-Screen
-        if (!($preview | Where-Object { $_.text -like '*Neutral set*' })) {
+        if (!($preview | Where-Object { $_.text -cmatch 'Neutral set( for this sensor session)?\s*Neutral -?\d' })) {
             throw 'The rotation sensor preview did not report a calibrated neutral pose.'
         }
+        Capture-Phase 'android-motion-calibration'
         Tap 'Cancel'
         Back
         Write-Output 'Passed physical rotation-vector preview and neutral calibration.'
@@ -247,7 +324,7 @@ if ($Gyroscope) {
     [void](Find-Action 'New profile')
     Back
     [void](Find-Action 'Scan QR code')
-    Write-Output 'Passed gyroscope add, nested axis navigation, Cancel, Apply, undo, redo and draft discard.'
+    Write-Output 'Passed gyroscope editor draft discard.'
     return
 }
 

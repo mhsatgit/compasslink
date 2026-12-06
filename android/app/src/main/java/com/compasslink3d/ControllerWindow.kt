@@ -77,7 +77,7 @@ internal class ControllerWindow(private val window: Window) {
 }
 
 /** Positions window chrome inside the same safe rectangle used by the controller canvas. */
-internal fun FrameLayout.addMovableAction(action: View, id: String) {
+internal fun FrameLayout.addMovableAction(action: View, id: String, obstacles: List<View> = emptyList()) {
     val size = context.px(48)
     addView(action, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START))
     val preferences = context.getSharedPreferences("controller-chrome", android.content.Context.MODE_PRIVATE)
@@ -87,8 +87,14 @@ internal fun FrameLayout.addMovableAction(action: View, id: String) {
     fun travelY() = (height - paddingTop - paddingBottom - size).coerceAtLeast(0)
     fun originX() = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) travelX() else 0
     fun place(x: Float, y: Float) {
-        action.translationX = x.coerceIn(0f, travelX().toFloat()) - originX()
-        action.translationY = y.coerceIn(0f, travelY().toFloat())
+        val occupied = obstacles.filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }.map {
+            ControlBox(LayoutPoint(it.left - paddingLeft + it.width / 2.0, it.top - paddingTop + it.height / 2.0),
+                it.width.toDouble(), it.height.toDouble(), 0.0)
+        }
+        val position = floatingActionPosition(LayoutPoint(x.toDouble(), y.toDouble()),
+            LayoutPoint(travelX().toDouble(), travelY().toDouble()), size.toDouble(), occupied)
+        action.translationX = position.x.toFloat() - originX()
+        action.translationY = position.y.toFloat()
     }
     fun restore() = place(
         preferences.getFloat("${key()}.x", 1f) * travelX(),
@@ -101,6 +107,11 @@ internal fun FrameLayout.addMovableAction(action: View, id: String) {
     var initialX = 0f
     var initialY = 0f
     var dragging = false
+    obstacles.forEach { obstacle ->
+        obstacle.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (pointer == MotionEvent.INVALID_POINTER_ID) restore()
+        }
+    }
     action.setOnTouchListener { button, event ->
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

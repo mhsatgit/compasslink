@@ -53,7 +53,7 @@ internal enum class ControlType(val title: String, val slots: List<Slot>) {
 internal enum class ControlShape { CIRCLE, ROUNDED_RECTANGLE, RECTANGLE }
 internal enum class ProfileOrientation { LANDSCAPE, PORTRAIT }
 internal enum class BindingType { KEYBOARD, MOUSE_BUTTON, POINTER, WHEEL, GAMEPAD, GAMEPAD_AXIS }
-internal enum class ButtonActivation { HOLD, TOGGLE }
+internal enum class ButtonActivation(val title: String) { HOLD("Hold"), TOGGLE("Toggle") }
 internal enum class OutputMode(val wire: String, val title: String) {
     KEYBOARD("keyboard", "Keyboard / Mouse"),
     GAMEPAD("gamepad", "Virtual Gamepad"),

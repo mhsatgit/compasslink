@@ -6,6 +6,7 @@
   --muted: #b5b5be;
   --text: #f5f5f7;
   --accent: #ff3b4e;
+  --primary: #c81e36;
   --connected: #f5f5f7;
   --red: #ff8490;
 }
@@ -20,8 +21,7 @@
 }
 body {
   margin: 0;
-  background:
-    radial-gradient(ellipse at 70% 18%, #241014 0, transparent 42%), var(--bg);
+  background: var(--bg);
   color: var(--text);
   font:
     15px/1.5 Inter,
@@ -30,7 +30,7 @@ body {
     sans-serif;
 }
 main {
-  width: min(1180px, 94vw);
+  width: min(1180px, calc(100% - 24px));
   margin: auto;
   padding: 36px 0 50px;
 }
@@ -41,15 +41,16 @@ main {
   gap: 18px;
   margin-bottom: 24px;
 }
-.eyebrow {
-  color: var(--accent);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.16em;
-  font-weight: 700;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand img {
+  flex: none;
 }
 h1 {
-  margin: 5px 0;
+  margin: 0;
   font-size: clamp(28px, 4vw, 42px);
   letter-spacing: -0.04em;
 }
@@ -82,7 +83,7 @@ h1 {
   gap: 18px;
 }
 .card {
-  background: linear-gradient(145deg, #17171a, #101012);
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
   overflow: hidden;
@@ -363,9 +364,9 @@ canvas:focus-visible {
   cursor: pointer;
 }
 .mode-button.selected {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: #311318;
+  color: var(--text);
+  border-color: var(--primary);
+  background: var(--primary);
 }
 .mode-button:focus-visible {
   outline: 2px solid var(--accent);

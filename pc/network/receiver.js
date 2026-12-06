@@ -55,6 +55,7 @@ function createNetworkReceiver(
     interfaces = localInterfaces,
     discovery = advertise,
     bluetoothEnabled = false,
+    bluetoothExecutable,
     enabledByDefault = false,
     broadcastDiscovery = false,
     pairWindow = PAIR_WINDOW,
@@ -415,7 +416,11 @@ function createNetworkReceiver(
         Date.now() >= nextBluetoothStart
       ) {
         nextBluetoothStart = Date.now() + 15000;
-        bluetooth = await startBluetooth(identity, connected).catch(() => null);
+        bluetooth = await startBluetooth(
+          identity,
+          connected,
+          bluetoothExecutable,
+        ).catch(() => null);
         if (current !== generation) return;
       }
       error = null;

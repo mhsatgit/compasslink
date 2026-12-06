@@ -65,8 +65,9 @@ async function buildHelper() {
 }
 
 class WindowsInput extends EventEmitter {
-  constructor() {
+  constructor({ binary } = {}) {
     super();
+    this.binary = binary;
     this.supported = process.platform === "win32";
     this.ready = false;
     this.message = this.supported
@@ -88,7 +89,11 @@ class WindowsInput extends EventEmitter {
       Date.now() < this.restartAt
     )
       return;
-    this.starting = buildHelper()
+    this.starting = (
+      this.binary
+        ? fs.access(this.binary).then(() => this.binary)
+        : buildHelper()
+    )
       .then((binary) => {
         if (!this.stopping) this.launch(binary);
       })
@@ -99,7 +104,7 @@ class WindowsInput extends EventEmitter {
           error.code ||
           error.message
         ).split(/\r?\n/)[0];
-        this.message = `Cannot build Windows input engine (${detail})`;
+        this.message = `Windows input engine unavailable (${detail})`;
         this.restartAt = Date.now() + 1000;
         this.emit("fault");
       })
@@ -158,8 +163,9 @@ class WindowsInput extends EventEmitter {
         this.message =
           "CompassLink Virtual USB HID Keyboard connected. Restart the Windows helper to enable HID mouse.";
       } else if (line === "keyboard-sendinput") {
-        this.message =
-          "Windows software keyboard and mouse ready. Run npm run start:gamepad for USB HID input.";
+        this.message = this.binary
+          ? 'Windows software input ready. For virtual USB, choose "Start virtual USB input" in CompassLink.'
+          : "Windows software keyboard and mouse ready. Run npm run start:gamepad for USB HID input.";
       }
     });
     child.stdin.on("error", (error) => {

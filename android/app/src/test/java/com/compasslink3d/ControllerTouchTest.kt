@@ -168,7 +168,7 @@ class ControllerTouchTest {
             for (x in listOf(0.0, .5, 1.0)) for (y in listOf(0.0, 1.0)) for (angle in listOf(0.0, 35.0, 90.0, 180.0)) {
                 val button = newControl(ControlType.BUTTON).copy(geometry = ControlGeometry(x, y, .01, .01, angle))
                 val box = area.box(button)
-                val switch = area.modeSwitch(box, 1.0, listOf(box.center))
+                val switch = requireNotNull(area.modeSwitch(box, 1.0, emptyList()))
                 assertEquals(56.0, switch.width, 0.0)
                 assertFalse(switch.contains(box.center, false))
                 assertTrue(switch.center.x - switch.halfX >= 0 && switch.center.x + switch.halfX <= width)
@@ -182,13 +182,50 @@ class ControllerTouchTest {
         val left = ControlBox(LayoutPoint(120.0, 120.0), 48.0, 48.0, 0.0)
         val right = left.copy(center = LayoutPoint(168.0, 120.0))
         val centers = listOf(left.center, right.center)
-        val leftSwitch = area.modeSwitch(left, 1.0, centers)
-        val switches = listOf(leftSwitch, area.modeSwitch(right, 1.0, centers, listOf(leftSwitch)))
+        val leftSwitch = requireNotNull(area.modeSwitch(left, 1.0, listOf(right)))
+        val switches = listOf(leftSwitch, requireNotNull(area.modeSwitch(right, 1.0, listOf(left), listOf(leftSwitch))))
         assertEquals(2, switches.size)
         assertTrue(switches.all { target -> target.width > 0 && centers.none { target.contains(it, false) } })
         val (first, second) = switches
         assertTrue(kotlin.math.abs(first.center.x - second.center.x) >= first.halfX + second.halfX ||
             kotlin.math.abs(first.center.y - second.center.y) >= first.halfY + second.halfY)
+    }
+
+    @Test fun denseLayoutDoesNotPutASwitchOverAnotherHitTarget() {
+        val area = ControllerViewport(320, 100, 48.0)
+        val button = ControlBox(LayoutPoint(80.0, 50.0), 48.0, 48.0, 35.0)
+        val fullScreen = ControlBox(LayoutPoint(160.0, 50.0), 320.0, 100.0, 0.0)
+        assertEquals(null, area.modeSwitch(button, 1.0, emptyList(), listOf(fullScreen)))
+        assertEquals(null, area.modeSwitch(button, 1.0, listOf(fullScreen)))
+        assertEquals(null, ControllerViewport(45, 36, 48.0).modeSwitch(button, 1.0, emptyList()))
+    }
+
+    @Test fun savedPausePositionMovesClearOfCalibrationPanelsAndReturnsWhenTheyClose() {
+        val preferred = LayoutPoint(0.0, 0.0)
+        val travel = LayoutPoint(240.0, 140.0)
+        val gyro = ControlBox(LayoutPoint(56.0, 70.0), 112.0, 140.0, 0.0)
+        val motion = ControlBox(LayoutPoint(146.0, 24.0), 68.0, 48.0, 0.0)
+        val moved = floatingActionPosition(preferred, travel, 48.0, listOf(gyro, motion))
+        val pause = ControlBox(moved + LayoutPoint(24.0, 24.0), 48.0, 48.0, 0.0)
+        assertFalse(pause.overlaps(gyro))
+        assertFalse(pause.overlaps(motion))
+        assertTrue(moved.x in 0.0..travel.x && moved.y in 0.0..travel.y)
+        assertEquals(preferred, floatingActionPosition(preferred, travel, 48.0, emptyList()))
+    }
+
+    @Test fun pauseClearsLatchedInputWhileKeepingSessionModeChosenInTheMenu() {
+        val events = mutableListOf<ControllerInput>()
+        val touch = ControllerTouchEngine(1.0, events::add)
+        val model = newControl(ControlType.BUTTON).copy(settings = ControlSettings(
+            button = ButtonBehavior(ButtonActivation.HOLD, showModeSwitch = true)))
+        assertTrue(touch.switchMode(model))
+        touch.click(model)
+        assertTrue(touch.latched(model.id))
+        touch.clear(notify = true, resetModes = false)
+        assertFalse(touch.latched(model.id))
+        assertEquals(ControllerInput.Neutral, events.last())
+        assertEquals(ButtonActivation.TOGGLE, touch.activation(model))
+        assertEquals(ButtonActivation.HOLD, model.settings.button.activation)
     }
 
     @Test fun repeatedToggleGesturesAndInterruptionLeaveNoOwners() {
