@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private var processors = emptyList<MotionProcessor>()
     private var gyroscopes = emptyMap<String, GyroscopeProcessor>()
     private var gyroPreview: GyroscopeProcessor? = null
+    private var tiltPreview: TiltPreview? = null
     private var universalPanel: GyroscopePlayPanel? = null
     private var lastUniversalPanelAt = 0L
     private val motion get() = processors.firstOrNull()
@@ -670,7 +671,8 @@ class MainActivity : Activity() {
                     showControllerScreen(origin, playOrientation, false)
                 }
             }, ::orientController, controllerWindow, unsaved,
-            { profiles.profiles }, profiles.find(profile.id), { connections.connector }, ::setGyroscopePreview)
+            { profiles.profiles }, profiles.find(profile.id), { connections.connector }, ::setGyroscopePreview,
+            ::setTiltPreview)
         editor = screen
         workspace = Workspace.EDIT
         mountController(screen.view, profile.lockedOrientation)
@@ -708,6 +710,7 @@ class MainActivity : Activity() {
         processors = emptyList()
         gyroscopes = emptyMap()
         universalPanel = null
+        tiltPreview = null
         setGyroscopePreview(null)
         motionPanel = null
         legacyTilt = false
@@ -1017,7 +1020,8 @@ class MainActivity : Activity() {
         motionActive = active
         val preview = gyroPreview.takeIf { foreground }
         val sources = if (active) gyroscopes.values else emptyList()
-        sensors.configure(foreground && streaming, controls && motion != null, controls && legacyTilt,
+        sensors.configure(foreground && streaming, controls && motion != null,
+            controls && legacyTilt || foreground && tiltPreview != null,
             preview?.settings?.source == MotionSource.ORIENTATION || sources.any { it.settings.source == MotionSource.ORIENTATION },
             preview?.settings?.source == MotionSource.GYROSCOPE || sources.any { it.settings.source == MotionSource.GYROSCOPE })
         motionHandler.removeCallbacks(motionTick)
@@ -1029,6 +1033,12 @@ class MainActivity : Activity() {
         gyroPreview?.stop()
         gyroPreview = processor
         if (::sensors.isInitialized) syncSensorListener()
+    }
+
+    private fun setTiltPreview(preview: TiltPreview?) {
+        tiltPreview = preview
+        legacyAt = 0L
+        syncSensorListener()
     }
 
     @Suppress("DEPRECATION")
@@ -1116,12 +1126,13 @@ class MainActivity : Activity() {
         val selected = sensors.gameplay
         val time = sensors.timestamp(selected)
         val process = activeProcessors.takeIf { now >= motionStartsAt }.orEmpty()
-        if (selected != null && freshMotion(time, now) && (process.isNotEmpty() || legacyTilt && time > legacyAt)) {
+        val newTilt = (tiltPreview != null || playing && legacyTilt && controllerReady) && time > legacyAt
+        if (selected != null && freshMotion(time, now) && (process.isNotEmpty() || newTilt)) {
             sensors.pose(selected)?.let { pose ->
                 process.forEach { it.orientation(pose, time, rotation) }
-                if (playing && legacyTilt && controllerReady && time > legacyAt) {
+                if (newTilt) {
                     legacyAt = time
-                    controllerPad?.updateTilt(rightTiltDegrees(pose.w.toFloat(), pose.x.toFloat(), pose.y.toFloat(), pose.z.toFloat(), rotation))
+                    tiltPreview?.sample(pose, rotation) ?: controllerPad?.updateTilt(pose, rotation)
                 }
             }
         }
@@ -1208,6 +1219,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        tiltPreview?.reset()
         gyroPreview?.stop()
         connections.visibility(false, workspace == Workspace.BROWSE && destination == Destination.CONNECT)
         motionHandler.removeCallbacks(sensorUiTick)

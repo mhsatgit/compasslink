@@ -595,15 +595,19 @@ class ControllerTouchTest {
         val viewport = ControllerViewport(920, 300, 48.0)
         engine.controls = TILT_RACING_PROFILE.controls.map { PhysicalControl(it, viewport.box(it)) }
         fun center(id: String) = engine.controls.first { it.model.id == id }.box.center
-        engine.updateTilt(45.0, 1)
+        fun sample(angle: Double, time: Long) {
+            val half = Math.toRadians(angle) / 2
+            engine.updateTilt(MotionQuaternion(0.0, kotlin.math.sin(half), 0.0, kotlin.math.cos(half)), 0, time)
+        }
+        sample(45.0, 1)
         assertTrue(events.isEmpty())
         engine.down(0, center("TILT"), 10)
         engine.up(0, center("TILT"), 20, canceled = false)
-        engine.updateTilt(10.0, 21)
+        sample(10.0, 21)
         engine.down(1, center("W"), 23)
-        engine.updateTilt(24.0, 30)
-        engine.updateTilt(19.0, 31)
-        engine.updateTilt(-5.0, 35)
+        sample(24.0, 30)
+        sample(19.0, 31)
+        sample(-5.0, 35)
         engine.expireMotion(385)
         engine.up(1, center("W"), 390, canceled = false)
         assertEquals(listOf(

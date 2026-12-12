@@ -65,16 +65,15 @@ internal class ControllerTouchEngine(
     private val latched = mutableSetOf<String>()
     private val modes = mutableMapOf<String, ButtonActivation>()
     private val vectors = mutableMapOf<String, LayoutPoint>()
-    private val steering = TiltSteering()
-    private var tiltControl: LayoutControl? = null
-    private var tiltExpires: Long? = null
+    var steering: TiltSteering? = null
+        private set
     val motionExpiry: Long?
-        get() = (contacts.values.mapNotNull { it.lookExpires } + listOfNotNull(tiltExpires)).minOrNull()
+        get() = (contacts.values.mapNotNull { it.lookExpires } + listOfNotNull(steering?.nextEvent)).minOrNull()
 
     fun value(id: String) = vectors[id] ?: LayoutPoint(0.0, 0.0)
     fun active(id: String, slot: Slot? = null) = owners.keys.any { it.first == id && (slot == null || slot == it.second) }
     fun touched(id: String) = contacts.values.any { it.target?.model?.id == id }
-    fun tiltEnabled(id: String) = tiltControl?.id == id
+    fun tiltEnabled(id: String) = steering?.control?.id == id
     fun tracksPointer(id: Int) = contacts[id]?.pointer != null
     fun latched(id: String) = id in latched
     fun activation(control: LayoutControl) = if (control.buttonActivationIn(mode))
@@ -195,9 +194,7 @@ internal class ControllerTouchEngine(
         if (resetModes) modes.clear()
         latched.clear()
         vectors.clear()
-        tiltControl = null
-        tiltExpires = null
-        steering.reset()
+        steering = null
         if (notify) emit(ControllerInput.Neutral)
     }
 
@@ -265,20 +262,25 @@ internal class ControllerTouchEngine(
         up(ACCESSIBILITY_POINTER, contact.previous, time, canceled = true)
     }
 
-    fun updateTilt(angle: Double, time: Long): Boolean {
-        val control = tiltControl ?: return false
-        if (!angle.isFinite()) return false
-        val previous = steering.direction
-        val current = steering.update(angle)
-        tiltExpires = time + 350
-        if (previous == current) return false
-        previous?.let { changeOwner(control, it, false) }
-        current?.let { changeOwner(control, it, true) }
+    fun updateTilt(pose: MotionQuaternion, rotation: Int, time: Long) =
+        advanceTilt(time) { it.update(pose, rotation, time) }
+
+    private inline fun advanceTilt(time: Long, update: (TiltSteering) -> Unit): Boolean {
+        val tilt = steering ?: return false
+        if (tilt.stale(time)) {
+            stopTilt()
+            return true
+        }
+        val previous = tilt.pressed
+        update(tilt)
+        if (previous == tilt.pressed) return false
+        previous?.let { changeOwner(tilt.control, it, false) }
+        tilt.pressed?.let { changeOwner(tilt.control, it, true) }
         return true
     }
 
     fun expireMotion(time: Long) {
-        if (tiltExpires?.let { time >= it } == true) stopTilt()
+        advanceTilt(time) { it.tick(time) }
         for (contact in contacts.values) {
             if (contact.lookExpires?.let { time >= it } != true) continue
             contact.lookExpires = null
@@ -287,17 +289,15 @@ internal class ControllerTouchEngine(
     }
 
     private fun stopTilt() {
-        val control = tiltControl
-        if (control != null) steering.direction?.let { changeOwner(control, it, false) }
-        tiltControl = null
-        tiltExpires = null
-        steering.reset()
+        val tilt = steering ?: return
+        tilt.pressed?.let { changeOwner(tilt.control, it, false) }
+        steering = null
     }
 
     private fun toggleTilt(control: LayoutControl) {
         val enabled = tiltEnabled(control.id)
         stopTilt()
-        if (!enabled && control.bindings.values.any { it.supports(mode) }) tiltControl = control
+        if (!enabled && control.bindings.values.any { it.supports(mode) }) steering = TiltSteering(control)
         onPress()
     }
 

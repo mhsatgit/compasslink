@@ -104,12 +104,26 @@ On Android, open **Sensors** and start streaming. Select **Motion** in the Windo
 | ------------------ | ------------------------------------------------------------------------------ |
 | Default Controller | Basic keyboard controls                                                        |
 | Xbox Controller    | Xbox buttons, sticks, and triggers                                             |
-| Tilt Racing        | Tilt steering with keyboard acceleration and reverse                           |
+| Tilt Racing        | Progressive A/D steering with keyboard acceleration and reverse                |
 | Driving            | Tilt steering, analog acceleration and braking, and driving actions            |
 | FPS                | Movement stick, mouse aim, shoulder-button gyro activation, and action buttons |
 | Flight             | Pitch and roll motion, yaw stick, throttle, and flight actions                 |
 | Presentation       | Pointer, click, and previous or next slide                                     |
 | Desktop            | Touchpad, mouse buttons, scrolling, and keyboard shortcuts                     |
+
+### Tilt sensitivity
+
+In **Tilt Racing**, hold the phone in a comfortable landscape position and tap **Tilt** to set straight ahead. Turn the phone like a steering wheel or lower one edge. Small turns tap A (left) or D (right). Larger turns lengthen each press and shorten the gap until the key stays down. Return to center to release. Tap **Tilt** off and on again to recenter.
+
+Choose **Edit a copy** for Tilt Racing or **Edit** for a custom controller. Select the Tilt button, open the pencil menu, then choose **Control properties → Tilt sensitivity**. Use **Set neutral** to test the angle and timing in the preview without sending keys to the PC. Tap **Apply**, then **Save**. Each Tilt control keeps its own sensitivity and left/right bindings.
+
+| Sensitivity | First tap | Continuous hold |
+| ----------- | --------- | --------------- |
+| 0%          | 70°       | 85°             |
+| 50%         | 14°       | 65°             |
+| 100%        | 12°       | 30°             |
+
+At the default 50%, a steady 25° turn targets 64 ms down and 165 ms up. A 45° turn targets 107 ms down and 100 ms up. Timing can vary with the phone, connection and game. A 2° release margin reduces chatter near the thresholds. The **Driving** profile uses an analog Xbox stick and has separate motion settings.
 
 ### Universal Motion Mapping
 

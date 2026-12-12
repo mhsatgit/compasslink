@@ -405,6 +405,20 @@ class ControllerProfileTest {
         assertEquals("A", gamepad.getJSONObject(0).getJSONObject("bindings").getJSONObject("press").getString("target"))
     }
 
+    @Test fun tiltGainIsPerControlAndPersistsWithoutChangingTheReceiverDescriptor() {
+        val original = TILT_RACING_PROFILE.duplicate("Custom racing", 10)
+        val updated = original.copy(controls = original.controls.map { control ->
+            if (control.type != ControlType.TILT) control else
+                control.copy(settings = control.settings.copy(sensitivity = TiltSensitivity(83).gain))
+        })
+        val json = codec.encode(updated)
+        assertEquals(3, json.getInt("schemaVersion"))
+        assertEquals(updated, codec.decode(json))
+        assertEquals(original.descriptor().toString(), updated.descriptor().toString())
+        assertEquals(updated, ProfileBundle.decode(ProfileBundle.export(updated, listOf(updated)).encode(codec), codec).members.single())
+        assertEquals(1.0, TILT_RACING_PROFILE.controls.first().settings.sensitivity, 0.0)
+    }
+
     @Test fun xboxProfileRoundTripsAndRejectsAxisInWrongControl() {
         assertEquals(XBOX_PROFILE, codec.decode(codec.encode(XBOX_PROFILE)))
         assertEquals(TILT_RACING_PROFILE, codec.decode(codec.encode(TILT_RACING_PROFILE)))

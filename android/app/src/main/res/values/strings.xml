@@ -7,6 +7,7 @@
     <string name="mouse_sensitivity">Touch sensitivity</string>
     <string name="mouse_sensitivity_value">Touch sensitivity · %1$.2f×</string>
     <string name="mouse_sensitivity_preset">%1$.2f×</string>
+    <string name="tilt_thresholds">%1$d%% &#160;·&#160; Tap from %2$d° &#160;·&#160; Hold from %3$d°</string>
     <string name="sensor_ready">Ready to stream</string>
     <string name="choose_pc_to_stream">Choose a PC in Connect to send samples.</string>
     <string name="connecting_to_pc">Connecting to the PC…</string>

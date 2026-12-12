@@ -181,7 +181,15 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
                         if (active) labelColor else MUTED_TEXT, alpha, halfW * 1.72f)
                 }
             }
-            ControlType.BUTTON, ControlType.TILT, ControlType.PROFILE_SWITCH, ControlType.TOUCH_LOOK ->
+            ControlType.TILT -> {
+                val label = when {
+                    pressed(control.id, Slot.LEFT) -> "◀  ${control.label}"
+                    pressed(control.id, Slot.RIGHT) -> "${control.label}  ▶"
+                    else -> control.label
+                }
+                text(canvas, label, 0f, 0f, labelSize, labelColor, alpha, halfW * 1.72f)
+            }
+            ControlType.BUTTON, ControlType.PROFILE_SWITCH, ControlType.TOUCH_LOOK ->
                 text(canvas, control.label, 0f, 0f, labelSize, labelColor, alpha, halfW * 1.72f)
         }
         canvas.restore()
@@ -238,6 +246,27 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
     }
 }
 
+/** Runs the same uptime-based pulse and release deadlines in Play and the offline tilt preview. */
+internal class MotionTimer(private val view: View, private val touch: ControllerTouchEngine,
+    private val changed: () -> Unit) : Runnable {
+    private var scheduled: Long? = null
+
+    override fun run() {
+        scheduled = null
+        touch.expireMotion(SystemClock.uptimeMillis())
+        schedule()
+        changed()
+    }
+
+    fun schedule() {
+        val next = touch.motionExpiry
+        if (scheduled == next) return
+        scheduled = next
+        view.removeCallbacks(this)
+        if (next != null) view.postDelayed(this, (next - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+    }
+}
+
 internal class ControllerPad(context: Context, profile: ControllerProfile, private val mode: OutputMode,
     onSwitch: (String) -> Unit = {}, send: (ControllerInput) -> Unit) :
     ControllerCanvas(context, editing = false) {
@@ -260,13 +289,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         accessibleActuation = View.NO_ID
         invalidate()
     }
-    private var scheduledExpiry: Long? = null
-    private val expireMotion = Runnable {
-        scheduledExpiry = null
-        touch.expireMotion(SystemClock.uptimeMillis())
-        scheduleMotionExpiry()
-        invalidate()
-    }
+    private val timer = MotionTimer(this, touch) { invalidate() }
     private val acceptsInput get() = ready && isShown && hasWindowFocus()
 
     init {
@@ -284,7 +307,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         removeCallbacks(releaseAccessibility)
         accessibleActuation = View.NO_ID
         touch.clear(notify && ready, resetModes = false)
-        scheduleMotionExpiry()
+        timer.schedule()
         invalidate()
     }
 
@@ -296,18 +319,10 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         if (touch.switchMode(control)) invalidate()
     }
 
-    fun updateTilt(angle: Double) {
+    fun updateTilt(pose: MotionQuaternion, rotation: Int) {
         if (!acceptsInput) return
-        if (touch.updateTilt(angle, SystemClock.uptimeMillis())) invalidate()
-        scheduleMotionExpiry()
-    }
-
-    private fun scheduleMotionExpiry() {
-        val expiry = touch.motionExpiry
-        if (scheduledExpiry == expiry) return
-        scheduledExpiry = expiry
-        removeCallbacks(expireMotion)
-        if (expiry != null) postDelayed(expireMotion, (expiry - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        if (touch.updateTilt(pose, rotation, SystemClock.uptimeMillis())) invalidate()
+        timer.schedule()
     }
 
     override fun onPhysicalLayout() {
@@ -404,7 +419,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                 touch.up(event.getPointerId(index), position(index), event.eventTime, event.isCanceledRelease())
             MotionEvent.ACTION_CANCEL -> releaseAll()
         }
-        scheduleMotionExpiry()
+        timer.schedule()
         invalidate()
         return true
     }
@@ -481,7 +496,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
             accessibleActuation = id
             postDelayed(releaseAccessibility, 180L)
         }
-        scheduleMotionExpiry()
+        timer.schedule()
         invalidate()
         return true
     }

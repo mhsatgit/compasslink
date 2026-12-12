@@ -24,6 +24,7 @@ internal class ControllerEditor(
     savedProfile: ControllerProfile? = null,
     private val captureConnection: () -> SessionConnector? = { null },
     private val gyroPreview: (GyroscopeProcessor?) -> Unit = {},
+    private val tiltPreview: (TiltPreview?) -> Unit = {},
 ) {
     private val history = EditorHistory(initial)
     private var saved = savedProfile ?: initial.takeUnless { unsaved }
@@ -453,6 +454,7 @@ internal class ControllerEditor(
         }
         val switch = control.type == ControlType.PROFILE_SWITCH
         val behaviorLabel = when {
+            control.type == ControlType.TILT -> listOf("Tilt sensitivity")
             control.supportsButtonActivation -> listOf("Button behavior")
             !switch && control.type !in listOf(ControlType.BUTTON, ControlType.DPAD) -> listOf("Control behavior")
             else -> emptyList()
@@ -464,7 +466,13 @@ internal class ControllerEditor(
                 0 -> geometry(control)
                 1 -> appearance(control)
                 2 -> if (switch) switchTarget(control) else bindings(control)
-                3 -> if (control.type == ControlType.BUTTON) buttonBehavior(control) else behavior(control)
+                3 -> when (control.type) {
+                    ControlType.BUTTON -> buttonBehavior(control)
+                    ControlType.TILT -> TiltPreview(context, control, tiltPreview).show({ properties(control) }) { gain ->
+                        commit(replacing(control.copy(settings = control.settings.copy(sensitivity = gain))))
+                    }
+                    else -> behavior(control)
+                }
             }
         }
     }

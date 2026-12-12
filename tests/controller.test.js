@@ -1205,7 +1205,7 @@ test("gamepad neutralization, helper failure, timeout, and reconnect clear a pri
   assert.equal(gamepad.ready, false);
 });
 
-test("tilt racing bindings release the old direction while a pedal stays held", async (t) => {
+test("tilt racing preserves repeated taps and direction changes while a pedal stays held", async (t) => {
   const { engine, phone, state } = await setup(t);
   const racing = {
     id: "builtin-tilt-racing",
@@ -1226,6 +1226,10 @@ test("tilt racing bindings release the old direction while a pedal stays held", 
     ["W", "press", "DOWN"],
     ["TILT", "right", "DOWN"],
     ["TILT", "right", "UP"],
+    ["TILT", "right", "DOWN"],
+    ["TILT", "right", "UP"],
+    ["TILT", "left", "DOWN"],
+    ["TILT", "left", "UP"],
     ["TILT", "left", "DOWN"],
     ["TILT", "left", "UP"],
     ["W", "press", "UP"],
@@ -1233,11 +1237,15 @@ test("tilt racing bindings release the old direction while a pedal stays held", 
     ["S", "press", "UP"],
   ].entries())
     client.send("input", i + 2, { control, slot, action, revision: 1 });
-  await client.request("heartbeat", 10);
+  await client.request("heartbeat", 14);
   assert.deepEqual(engine.commands.slice(3, -1), [
     "down W",
     "down D",
     "up D",
+    "down D",
+    "up D",
+    "down A",
+    "up A",
     "down A",
     "up A",
     "up W",
