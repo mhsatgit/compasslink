@@ -30,8 +30,7 @@ internal class ControllerProfiles(
     private val orientationButton = context.builderButton("", icon = R.drawable.ic_controller_rotate) { chooseOrientation() }
 
     val view: View = context.builderRoot().apply {
-        addView(context.heading("CompassLink").apply { textSize = 15f; setTextColor(CANVAS_ACCENT) })
-        addView(context.heading("Controllers").apply { textSize = 30f })
+        addView(context.workspaceHeader("Controllers"))
         val categories = context.builderRoot().apply {
             addView(context.actionRow(
                 context.builderButton("New profile", icon = R.drawable.ic_controller_add) { create() },
@@ -43,6 +42,7 @@ internal class ControllerProfiles(
             addView(scroll.apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         val selection = ScrollView(context).apply {
+            setPadding(0, context.px(8), 0, 0)
             isFillViewport = true
             addView(context.controlPanel().apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -84,7 +84,7 @@ internal class ControllerProfiles(
                 }
                 drawer.boundHeight((h * if (wide) .44f else .26f).toInt())
                 if (!wide) {
-                    selectionStack.height = minOf((h * .64f).toInt(), context.px(236) + drawer.contentHeight)
+                    selectionStack.height = minOf((h * .64f).toInt(), context.px(244) + drawer.contentHeight)
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
@@ -105,7 +105,7 @@ internal class ControllerProfiles(
         list.removeAllViews()
         val chosen = selected()
         val lastPlayed = store.active.id.takeIf { store.hasPlayed }
-        for ((builtInGroup, group) in store.profiles.groupBy { it.builtIn }) {
+        for ((builtInGroup, group) in store.profiles.groupBy { it.builtIn }.toSortedMap()) {
             list.addView(context.hint(if (builtInGroup) "Built-in layouts" else "My layouts"))
             for (profile in group) {
                 val marker = if (profile.id == lastPlayed) "  ·  Last played" else ""

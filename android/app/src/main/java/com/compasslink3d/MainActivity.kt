@@ -18,29 +18,18 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
-import java.util.Locale
 
 class MainActivity : Activity() {
     private enum class Workspace { BROWSE, EDIT, PAUSED, PLAY }
     private lateinit var sensors: MotionSensors
     private val motionHandler = Handler(Looper.getMainLooper())
     private val motionTick = Runnable { tickMotion() }
-    private val sensorUiTick = object : Runnable {
-        override fun run() {
-            if (!foreground) return
-            if (streaming && sensorGauge.isAttachedToWindow) updateSensorHealth(SystemClock.elapsedRealtimeNanos())
-            motionHandler.postDelayed(this, 250L)
-        }
-    }
-    private lateinit var status: TextView
-    private lateinit var values: TextView
-    private lateinit var toggle: Button
-    private lateinit var motionScreen: LinearLayout
+    private var sensorScreen: SensorScreen? = null
+    private var streamInterrupted = false
     private var controllerPad: ControllerPad? = null
     private var releaseRequestId = 0
     private var releaseConfirmation: ((String) -> Unit)? = null
@@ -63,9 +52,6 @@ class MainActivity : Activity() {
     private var connectScreen: ConnectScreen? = null
     private lateinit var connections: ConnectionManager
     private var sensorLinkReady = false
-    private var lastSensorPose: MotionQuaternion? = null
-    private lateinit var sensorGauge: OrientationGauge
-    private lateinit var sensorSummary: TextView
     private var outputMode = OutputMode.KEYBOARD
     private var lastExclusiveOutput = OutputMode.KEYBOARD
     private var editor: ControllerEditor? = null
@@ -103,7 +89,6 @@ class MainActivity : Activity() {
     private var foreground = false
     private var bluetoothPermission: ((Boolean) -> Unit)? = null
     private var focused = false
-    private var samples = 0L
     private var lastPanelTimestamp = 0L
     private val connectionMode get() = connections.legacy?.mode
         ?: if (connections.computer != null) "network" else "unknown"
@@ -136,45 +121,12 @@ class MainActivity : Activity() {
             connections.selectLegacy(it)
         }
         sensors = MotionSensors(getSystemService(SENSOR_SERVICE) as SensorManager, ::onGyroSample)
-        val available = orientationSensor(sensors.available(MotionSensor.GAME), sensors.available(MotionSensor.ROTATION), false)
-        status = TextView(this).apply {
-            textSize = 18f
-            setText(R.string.sensor_ready)
-        }
-        values = TextView(this).apply {
-            textSize = 16f
-            text = getString(R.string.sensor_name, sensors.label(available) ?: getString(R.string.sensor_unavailable))
-        }
-        toggle = builderButton("", highlight = true, icon = R.drawable.ic_controller_signal) {
-            if (streaming) stopStream() else startStream()
-        }.apply {
-            setText(R.string.start_streaming)
-            isEnabled = available != null
-        }
-        sensorGauge = OrientationGauge(this)
-        sensorSummary = hint(sensors.label(available) ?: "No orientation sensor")
-        motionScreen = builderRoot().apply {
-            addView(heading("Sensors"))
-            addView(sensorGauge, LinearLayout.LayoutParams(-1, px(128)))
-            addView(controlPanel().apply {
-                addView(sensorSummary)
-                addView(status)
-                addView(toggle)
-                addView(builderButton("Manage connection") { showConnect() })
-                addView(builderButton("Quaternion details") {
-                    values.visibility = if (values.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                })
-                values.visibility = View.GONE
-                addView(values)
-            })
-        }
         librarySelection = savedInstanceState?.getString("librarySelection")
         libraryScroll = savedInstanceState?.getInt("libraryScroll") ?: 0
         editorOrigin = savedInstanceState?.getString("editorOrigin")
         playOrientation = ProfileOrientation.entries.firstOrNull { it.name == savedInstanceState?.getString("playOrientation") }
             ?: ProfileOrientation.LANDSCAPE
-        if (savedInstanceState?.getBoolean("streaming") == true)
-            status.setText(R.string.stream_interrupted)
+        streamInterrupted = savedInstanceState?.getBoolean("streaming") == true
         val draft = savedInstanceState?.getString("draft")?.let {
             runCatching { profileCodec.decode(org.json.JSONObject(it)) }.getOrNull()
         }
@@ -204,7 +156,6 @@ class MainActivity : Activity() {
                 if (!navigateBack()) finishAfterTransition()
             }
         }
-        if (available == null) status.setText(R.string.sensor_missing)
     }
 
     private fun playController(profile: ControllerProfile, orientation: ProfileOrientation = profile.orientation, switching: Boolean = false) {
@@ -280,7 +231,7 @@ class MainActivity : Activity() {
         lateinit var release: Button
         release = builderButton("Release All Inputs") {
             releaseStatus.visibility = View.VISIBLE
-            releaseStatus.text = "Waiting for Windows to confirm release…"
+            releaseStatus.setText(R.string.waiting_for_release)
             resume.isEnabled = false
             release.isEnabled = false
             emergencyRelease { result ->
@@ -559,6 +510,7 @@ class MainActivity : Activity() {
         library?.let { librarySelection = playProfile?.id ?: it.selectedId; libraryScroll = it.scrollY }
         library = null
         connectScreen = null
+        sensorScreen = null
         clearControllerScreen()
         if (!keepPausedSession) {
             editorOrigin = null
@@ -724,8 +676,12 @@ class MainActivity : Activity() {
 
     private fun showMotionScreen() {
         browse()
-        (motionScreen.parent as? android.view.ViewGroup)?.removeView(motionScreen)
-        mountDestination(Destination.SENSORS, ScrollView(this).apply { addView(motionScreen) })
+        val screen = SensorScreen(this, sensors, connections, ::showConnect) {
+            if (streaming) stopStream() else startStream()
+        }
+        sensorScreen = screen
+        mountDestination(Destination.SENSORS, screen.view)
+        syncSensorListener()
     }
 
     private fun importProfile() {
@@ -822,7 +778,7 @@ class MainActivity : Activity() {
         outState.putString("outputMode", outputMode.wire)
         outState.putString("exclusiveOutput", lastExclusiveOutput.wire)
         outState.putString("profileExport", pendingExport)
-        outState.putBoolean("streaming", streaming)
+        outState.putBoolean("streaming", streaming || streamInterrupted)
         outState.putString("playProfile", playProfile?.id)
         (editorSessionProfile ?: playProfile?.takeIf { it.builtIn })?.let {
             outState.putString("sessionProfile", profileCodec.encode(it).toString())
@@ -845,26 +801,18 @@ class MainActivity : Activity() {
         streaming = true
         if (!syncSensorListener()) {
             streaming = false
-            status.setText(R.string.sensor_registration_failed)
+            refreshSensors()
             return
         }
-        samples = 0
-        lastSensorPose = null
-        sensorGauge.pose(null)
+        streamInterrupted = false
+        transport?.clearSamples()
         streamedAt = 0
-        toggle.setText(R.string.stop_streaming)
         syncTransport()
     }
 
     private fun stopStream(keepController: Boolean = true) {
         streaming = false
-        lastSensorPose = null
         transport?.clearSamples()
-        status.setText(R.string.streaming_stopped)
-        sensorSummary.setText(R.string.sensor_ready)
-        sensorGauge.pose(null)
-        values.text = status.text
-        toggle.setText(R.string.start_streaming)
         if (keepController) syncTransport()
     }
 
@@ -882,7 +830,6 @@ class MainActivity : Activity() {
         if (profile != null && descriptor == null)
             displayConnectionStatus(false, "Choose a PC in Connect to enable controller input.")
         if (!keepLink) {
-            if (streaming && connector == null) status.setText(R.string.choose_pc_to_stream)
             if (connector != null && connections.legacy != null && foreground && !keepLink) {
                 connections.report(LinkStatus(LinkPhase.DISCONNECTED, "Legacy ADB selected. Open Controllers or Sensors to start."), null)
             }
@@ -901,7 +848,6 @@ class MainActivity : Activity() {
                 }
                 displayConnectionStatus(controllerReady, message)
             }
-            if (streaming) status.text = if (sensorLinkReady) "PC receiver connected" else connections.status.message
             updateInputReadiness()
             if (controllerReady) acknowledgeProfile()
             updateKeepAwake()
@@ -916,7 +862,7 @@ class MainActivity : Activity() {
                 if (transport === session) {
                     sensorLinkReady = link.phase == LinkPhase.CONNECTED
                     connections.report(link, endpoint)
-                    if (streaming) status.text = if (sensorLinkReady) "PC receiver connected" else link.message
+                    refreshSensors()
                 }
             }
         }, { ready, message ->
@@ -956,7 +902,6 @@ class MainActivity : Activity() {
         transport = session
         session.start()
         syncSensorListener()
-        if (streaming) status.setText(R.string.connecting_to_pc)
         updateKeepAwake()
     }
 
@@ -1022,12 +967,13 @@ class MainActivity : Activity() {
         motionActive = active
         val preview = gyroPreview.takeIf { foreground }
         val sources = if (active) gyroscopes.values else emptyList()
-        sensors.configure(foreground && streaming, controls && motion != null,
+        sensors.configure(foreground && (streaming || sensorScreen != null), controls && motion != null,
             controls && legacyTilt || foreground && tiltPreview != null,
             preview?.settings?.source == MotionSource.ORIENTATION || sources.any { it.settings.source == MotionSource.ORIENTATION },
             preview?.settings?.source == MotionSource.GYROSCOPE || sources.any { it.settings.source == MotionSource.GYROSCOPE })
         motionHandler.removeCallbacks(motionTick)
         if (foreground && (sensors.active || active || preview != null)) motionHandler.post(motionTick)
+        if (foreground) refreshSensors()
         return sensors.absolute != null
     }
 
@@ -1066,30 +1012,10 @@ class MainActivity : Activity() {
         motionRotation = null
     }
 
-    private fun updateSensorHealth(now: Long) {
-        val source = sensors.absolute
-        val at = sensors.timestamp(source)
-        val fresh = freshMotion(at, now)
-        if (at > 0) lastSensorPose = source?.let(sensors::pose)
-        sensorGauge.pose(lastSensorPose, lastKnown = !fresh)
-        val ageMs = (now - at).coerceAtLeast(0) / 1_000_000
-        val health = when {
-            source == null -> "Orientation sensor unavailable"
-            at <= 0 -> "Waiting for first orientation sample"
-            !fresh -> "Stale · Last known orientation ($ageMs ms old)"
-            else -> if (sensorLinkReady) "Live · $ageMs ms old" else "Phone sensor live · PC disconnected"
-        }
-        val rate = sensors.rate(source, now)?.let { "%.0f Hz".format(it) }
-        sensorSummary.text = listOfNotNull(sensors.label(source), rate,
-            when (source) {
-                MotionSensor.GAME -> "Relative heading"
-                MotionSensor.ROTATION -> "Magnetic heading"
-                else -> null
-            }, health).joinToString(" · ")
-        values.text = lastSensorPose?.let {
-            String.format(Locale.US, "%s\nSamples sent: %d\nQuaternion x y z w\n%.3f  %.3f  %.3f  %.3f",
-                health, samples, it.x, it.y, it.z, it.w)
-        } ?: health
+    private fun refreshSensors(now: Long = SystemClock.elapsedRealtimeNanos(), force: Boolean = true) {
+        val screen = sensorScreen ?: return
+        screen.render(now, currentDisplayRotation(), streaming, streamInterrupted,
+            sensorLinkReady, transport?.sentPoses ?: 0L, force)
     }
 
     @Suppress("DEPRECATION")
@@ -1143,16 +1069,14 @@ class MainActivity : Activity() {
             session?.freshMotion = process.filter { it.fresh(now) }.map { it.id }
         }
 
+        if (sensorScreen != null) refreshSensors(now, force = false)
         val absoluteAt = sensors.timestamp(sensors.absolute)
-        val newStreamSample = streaming && freshMotion(absoluteAt, now) && absoluteAt > streamedAt
+        val newStreamSample = streaming && sensorLinkReady && freshMotion(absoluteAt, now) && absoluteAt > streamedAt
         if (session != null && (newStreamSample || processor != null && now - telemeteredAt >= 40_000_000L)) {
-            val sample = sensors.telemetry(now, activeProcessors, connectionMode, includePose = streaming)
+            val sample = sensors.telemetry(now, activeProcessors, connectionMode, includePose = streaming && sensorLinkReady)
             session.send(sample)
             telemeteredAt = now
-            if (newStreamSample) {
-                streamedAt = absoluteAt
-                samples++
-            }
+            if (newStreamSample) streamedAt = absoluteAt
         }
         if (motionPanel != null && playing && now - lastPanelTimestamp >= 200_000_000L) {
             motionPanel?.update(processor?.relative != null, processor?.fresh(now) == true,
@@ -1167,7 +1091,6 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        motionHandler.post(sensorUiTick)
         connections.visibility(true, workspace == Workspace.BROWSE && destination == Destination.CONNECT)
         syncTransport()
         updateInputReadiness()
@@ -1224,11 +1147,10 @@ class MainActivity : Activity() {
         tiltPreview?.reset()
         gyroPreview?.stop()
         connections.visibility(false, workspace == Workspace.BROWSE && destination == Destination.CONNECT)
-        motionHandler.removeCallbacks(sensorUiTick)
         if (playing) setPlaying(false)
         if (streaming) {
             stopStream(keepController = false)
-            status.setText(R.string.stream_interrupted)
+            streamInterrupted = true
         }
         closeTransport()
         syncSensorListener()

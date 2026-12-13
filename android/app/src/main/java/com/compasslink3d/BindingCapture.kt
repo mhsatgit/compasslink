@@ -68,12 +68,16 @@ internal fun Context.captureBinding(
             event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 -> "LEFT"
             else -> return false
         }
-        input.performClick()
         deliver(Binding(BindingType.MOUSE_BUTTON, button))
         return true
     }
     input.setOnGenericMotionListener { _, event -> event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && mouse(event) }
-    input.setOnTouchListener { _, event -> event.actionMasked == MotionEvent.ACTION_DOWN && mouse(event) }
+    input.setOnTouchListener { view, event ->
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && mouse(event)) {
+            view.performClick()
+            true
+        } else false
+    }
     dialog.show()
     input.requestFocus()
     if (connector == null) return

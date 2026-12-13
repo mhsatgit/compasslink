@@ -6,7 +6,6 @@ $projectPrefix = $projectRoot.TrimEnd('\') + '\'
 
 # Background builds and IDE syncs should be stopped before running cleanup.
 $targets = @(
-    'work',
     'android/app/build/generated',
     'android/app/build/intermediates',
     'android/app/build/kotlin',
@@ -15,10 +14,14 @@ $targets = @(
 )
 if ($BuildCaches) {
     $targets = @(
-        'work', '.gradle', '.kotlin', 'android/.gradle', 'android/.kotlin',
+        '.gradle', '.kotlin', 'android/.gradle', 'android/.kotlin',
         'android/.externalNativeBuild', 'android/.cxx', 'android/app/.externalNativeBuild',
         'android/app/.cxx', 'android/build', 'android/app/build'
     )
+}
+# Runtime helpers are published under .tools. Only remove SDK output from the known projects.
+foreach ($project in @('desktop', 'bluetooth-host', 'gamepad-host')) {
+    $targets += "pc/windows/$project/bin", "pc/windows/$project/obj"
 }
 $freed = 0
 foreach ($relativePath in $targets) {

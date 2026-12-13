@@ -44,11 +44,7 @@ internal class ConnectScreen(
     private var storageError = false
     private val content = with(context) {
         builderRoot().apply {
-            section(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(heading("Connections").apply { textSize = 30f }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(settingsButton)
-            }, 0)
+            section(workspaceHeader("Connections", settingsButton), 0)
             val current = controlPanel().apply {
                 addView(linkTitle)
                 addView(status)
@@ -60,13 +56,13 @@ internal class ConnectScreen(
                 addView(hint("Open CompassLink on your PC to see the QR code and pairing code."))
                 addView(actionRow(scanButton, manualButton))
             }
-            section(connectionOverview(current, add))
+            section(workspacePanels(current, add))
             section(controlPanel().apply {
                 addView(heading(if (hasPlayed) "Last played controller" else "Controller preview"))
                 addView(hint(recent.name))
                 addView(LayoutPreview(context).apply { profile = recent },
                     LinearLayout.LayoutParams(MATCH_PARENT, px(128)))
-                addView(builderButton("Play controller", icon = R.drawable.ic_controller_play, click = play))
+                section(builderButton("Play controller", icon = R.drawable.ic_controller_play, click = play), 8)
             })
             section(saved)
             section(controlPanel().apply {
@@ -102,36 +98,6 @@ internal class ConnectScreen(
 
     private fun LinearLayout.section(child: View, spacing: Int = 12) {
         addView(child, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.px(spacing) })
-    }
-
-    private fun connectionOverview(current: View, add: View) = object : LinearLayout(context) {
-        init {
-            orientation = VERTICAL
-            addView(current, LayoutParams(-1, -2))
-            addView(add, LayoutParams(-1, -2).apply { topMargin = context.px(12) })
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val wide = MeasureSpec.getSize(widthMeasureSpec) >= context.px(560) &&
-                resources.configuration.fontScale < 1.35f
-            val direction = if (wide) HORIZONTAL else VERTICAL
-            if (orientation != direction) {
-                orientation = direction
-                val cardWidth = if (wide) 0 else MATCH_PARENT
-                val cardWeight = if (wide) 1f else 0f
-                (current.layoutParams as LayoutParams).apply {
-                    width = cardWidth
-                    weight = cardWeight
-                }
-                (add.layoutParams as LayoutParams).apply {
-                    width = cardWidth
-                    weight = cardWeight
-                    marginStart = if (wide) context.px(12) else 0
-                    topMargin = if (wide) 0 else context.px(12)
-                }
-            }
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        }
     }
 
     fun render() = with(context) {

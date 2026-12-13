@@ -39,7 +39,9 @@ internal class ControllerEditor(
     private val title = context.heading("")
     private val detail = context.hint("")
     private val historyButton = context.iconButton("Undo and redo", R.drawable.ic_controller_history) { showHistory() }
-    private val properties = context.iconButton("Control properties", R.drawable.ic_controller_settings) { selectedControl()?.let(::properties) }
+    private val properties = context.builderButton("Properties", icon = R.drawable.ic_controller_settings) {
+        selectedControl()?.let(::properties)
+    }.apply { contentDescription = "Control properties" }
     private val bind = context.builderButton("Input bindings", icon = R.drawable.ic_controller_signal) {
         selectedControl()?.let {
             when (it.type) {
@@ -49,11 +51,15 @@ internal class ControllerEditor(
             }
         }
     }
-    private val arrange = context.iconButton("Arrange control", R.drawable.ic_controller_layers) { selectedControl()?.let(::arrange) }
-    private val rename = context.builderButton("Rename", icon = R.drawable.ic_controller_edit) { selectedControl()?.let(::rename) }
-    private val add = context.iconButton("Add control", R.drawable.ic_controller_add) { add() }
-    private val layout = context.iconButton("Layout settings", R.drawable.ic_controller_phone) { layoutProperties() }
-    private val orientationButton = context.iconButton("Orientation", R.drawable.ic_controller_rotate) { cycleOrientation() }
+    private val arrange = context.stackedButton("Arrange", R.drawable.ic_controller_layers) {
+        selectedControl()?.let(::arrange)
+    }.apply { contentDescription = "Arrange control" }
+    private val rename = context.stackedButton("Rename", R.drawable.ic_controller_edit) { selectedControl()?.let(::rename) }
+    private val add = context.stackedButton("Add control", R.drawable.ic_controller_add) { add() }
+    private val layout = context.stackedButton("Layout", R.drawable.ic_controller_phone) {
+        layoutProperties()
+    }.apply { contentDescription = "Layout settings" }
+    private val orientationButton = context.stackedButton("Orientation", R.drawable.ic_controller_rotate) { cycleOrientation() }
     private var renderedOrientation = initial.lockedOrientation
     var canvasOnly = true
         private set
@@ -67,13 +73,14 @@ internal class ControllerEditor(
                 context.iconButton("Save", R.drawable.ic_controller_save) { saveDraft() },
                 context.iconButton("Play", R.drawable.ic_controller_play) { leave { play(history.current) } },
             ))
+            addView(context.actionRow(add, layout, orientationButton))
             addView(detail)
-            addView(context.actionRow(add, properties, arrange))
-            addView(context.actionRow(layout, orientationButton))
+            addView(context.actionRow(properties, bind))
             addView(context.actionRow(
-                bind,
+                arrange,
                 rename,
-                context.builderButton("Resume editing", icon = R.drawable.ic_controller_back) { showCanvas(true) },
+                context.stackedButton("Resume", R.drawable.ic_controller_back) { showCanvas(true) }
+                    .apply { contentDescription = "Resume editing" },
             ))
         })
         visibility = View.GONE
@@ -175,7 +182,7 @@ internal class ControllerEditor(
     private fun updateDetail() {
         val selected = selectedControl()
         val name = selected?.let { "Selected  ·  ${it.displayName}${if (it.visibleInPlay) "" else "  ·  Hidden in Play"}" }
-            ?: "Tap a control to select it, or use Add."
+            ?: "Tap a control on the canvas or choose Add control."
         detail.text = name
         properties.isEnabled = selected != null
         bind.isEnabled = selected != null && selected.type != ControlType.TOUCH_LOOK
@@ -194,11 +201,15 @@ internal class ControllerEditor(
         add.isEnabled = history.current.controls.size < MAX_CONTROLS
         updateDetail()
         val policy = history.current.orientationPolicy
-        orientationButton.setImageResource(when (policy) {
+        orientationButton.text = policy.shortTitle
+        val icon = when (policy) {
             OrientationPolicy.SYSTEM -> R.drawable.ic_controller_rotate
             OrientationPolicy.PORTRAIT -> R.drawable.ic_controller_phone
             OrientationPolicy.LANDSCAPE -> R.drawable.ic_controller_landscape
-        })
+        }
+        orientationButton.setCompoundDrawablesRelative(null, context.getDrawable(icon)?.apply {
+            setBounds(0, 0, context.px(19), context.px(19))
+        }, null, null)
         orientationButton.contentDescription = "Orientation: ${policy.title}. Tap to change."
         orientationButton.tooltipText = policy.title
         val orientation = history.current.lockedOrientation

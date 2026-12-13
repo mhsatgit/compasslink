@@ -394,6 +394,9 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         else -> control.bindings[Slot.PRESS]?.supports(mode) == true
     }
 
+    // Each control exposes its own accessible click via the virtual node provider.
+    // A canvas-wide click would fire as well as the user's multi-touch gesture.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!acceptsInput) return true
         fun position(index: Int) = LayoutPoint(event.getX(index).toDouble(), event.getY(index).toDouble())

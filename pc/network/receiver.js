@@ -366,8 +366,14 @@ function createNetworkReceiver(
       },
       sensor() {
         const now = performance.now();
-        session.samples = (session.samples ?? 0) + 1;
-        session.sampleStart ??= now;
+        // Count intervals, using the first reading after a pause as the new baseline.
+        if (session.lastSample == null || now - session.lastSample >= 1000) {
+          session.sampleStart = now;
+          session.samples = 0;
+          session.sensorHz = null;
+        } else {
+          session.samples++;
+        }
         if (now - session.sampleStart >= 1000) {
           session.sensorHz = Math.round(
             (session.samples * 1000) / (now - session.sampleStart),

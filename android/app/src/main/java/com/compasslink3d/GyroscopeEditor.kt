@@ -46,7 +46,8 @@ internal class GyroscopeEditor(
             var value = initial
             val caption = context.hint("")
             fun show() {
-                caption.text = "$label · " + String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.') + unit
+                val display = String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+                caption.text = context.getString(R.string.gyro_slider, label, display, unit)
             }
             show()
             val slider = SeekBar(context).apply {
@@ -57,6 +58,7 @@ internal class GyroscopeEditor(
                 contentDescription = label
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar, position: Int, user: Boolean) {
+                        if (!user) return
                         value = (position + start) / scale
                         show()
                     }
@@ -72,8 +74,8 @@ internal class GyroscopeEditor(
         val threshold = slider("Minimum rotation", original.minimumDegrees, 120, 4.0, "°")
         val first = original.axes.firstOrNull { it.enabled } ?: original.axes.first()
         form.note("Changing sensitivity or smoothing here adjusts all enabled axes. Use Axis mappings to tune them separately.")
-        val gain = slider("Sensitivity", first.sensitivity, 160, 20.0, "×", 1)
-        val smooth = slider("Smoothing", first.smoothingMs, 100, 1.0, " ms")
+        val gain = slider("Sensitivity", first.sensitivity, 800, 100.0, "×", 1)
+        val smooth = slider("Smoothing", first.smoothingMs, 500, 1.0, " ms")
         form.note("Start with 1.5° and 14 ms for mouse look. Tap Recenter in Play to reset tracking. Long-press it while still to calibrate.")
         form.show("Gyroscope response") {
             commit(original.copy(minimumDegrees = threshold(), axes = original.axes.map { axis ->
@@ -289,13 +291,14 @@ internal class GyroscopeEditor(
                         "Neutral ${values.joinToString(" / ")}" + if (draft.neutral == null) " · Sensor session" else ""
                     } ?: "No neutral set"
                 } else "Bias %.3f / %.3f / %.3f rad/s".format(Locale.US, draft.bias.x, draft.bias.y, draft.bias.z)
-                status.text = "${state.title} · ${processor.feedback}\n$neutral · Play activation ${draft.activation.name.lowercase()}"
+                status.text = context.getString(R.string.gyro_preview, state.title, processor.feedback,
+                    neutral, draft.activation.name.lowercase())
                 for (i in labels.indices) {
                     val level = (processor.levels[i] * 100).roundToInt()
                     val options = draft.axes[i]
                     val input = "%.1f".format(Locale.US, processor.raw[i])
                     val deadZone = (options.deadZone * 100).roundToInt()
-                    labels[i].text = "${axisName(i)} · $input $unit · Output $level% · Dead zone $deadZone%"
+                    labels[i].text = context.getString(R.string.gyro_preview_axis, axisName(i), input, unit, level, deadZone)
                     bars[i].progress = abs(level)
                 }
                 status.postDelayed(this, 100L)

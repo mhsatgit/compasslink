@@ -90,6 +90,16 @@ internal fun Context.iconButton(label: String, icon: Int, click: () -> Unit) = I
     setOnClickListener { click() }
 }
 
+/** Keep a full label below the icon in narrow, three-column rows. */
+internal fun Context.stackedButton(label: String, icon: Int, click: () -> Unit) =
+    builderButton(label, icon = icon, click = click).apply {
+        setCompoundDrawablesRelative(null, compoundDrawablesRelative[0], null, null)
+        compoundDrawablePadding = px(3)
+        textSize = 12f
+        setPadding(px(2), px(6), px(2), px(6))
+        minimumHeight = px(56)
+    }
+
 internal fun Context.actionRow(vararg actions: View) = LinearLayout(this).apply {
     gravity = Gravity.CENTER_VERTICAL
     setPadding(0, px(6), 0, px(6))
@@ -105,7 +115,10 @@ internal fun Context.controllerHeader(title: TextView, backLabel: String, onBack
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, 0, 0, px(6))
         addView(iconButton(backLabel, R.drawable.ic_controller_back, onBack), LinearLayout.LayoutParams(px(48), px(48)))
-        title.maxLines = 1
+        title.maxLines = if (actions.isEmpty()) 1 else 2
+        if (actions.isNotEmpty()) {
+            title.setAutoSizeTextTypeUniformWithConfiguration(13, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
         title.ellipsize = TextUtils.TruncateAt.END
         addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
             marginStart = px(10)

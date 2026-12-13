@@ -39,6 +39,9 @@ test(
       "android/build/report.txt",
       "android/app/build/outputs/apk/debug/app-debug.apk",
       "android/app/build/intermediates/state",
+      "pc/windows/desktop/bin/Release/app.dll",
+      "pc/windows/bluetooth-host/obj/project.assets.json",
+      "pc/windows/gamepad-host/bin/Release/host.dll",
     ];
     const retained = [
       "android/app/src/main/source.kt",
@@ -46,6 +49,10 @@ test(
       "android/local.properties",
       ".tools/gamepad/HIDMaestro.Core.dll",
       ".tools/windows-input/InputEngine.dll",
+      ".tools/record-setup/phone.ps1",
+      "work/notes.md",
+      "pc/windows/desktop/CompassLink.csproj",
+      "outputs/recording/take.mp4",
       "profiles/controller-profiles.json",
       "dist/CompassLink-V1.0.0/CompassLink-Setup.exe",
     ];

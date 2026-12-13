@@ -83,18 +83,22 @@ Setup can allow the bundled receiver to accept local TCP connections on port 876
 
 ### Start Streaming
 
-On Android, open **Sensors** and start streaming. Select **Motion** in the Windows app to see live orientation, pitch, yaw, roll, sample rate and calibration health. Drag the phone model or focus it and use the arrow keys. Use **Reset view** or press Home to reset the view.
+Open **Sensors** for a local preview. The dial follows the top of the screen as you rotate the display. A magnetic heading uses compass directions. A relative heading uses the phone's starting reference. **Last known** means the latest reading is more than 200 ms old. Expand **Quaternion details** to see the sensor name, accuracy and raw device axes.
+
+Use the settings button beside the PC name to manage connections. Tap **Start streaming** to send orientation. **Sent** counts orientation packets written to the connection during this stream. The phone can preview readings without sending them. Switching tabs keeps an active stream running. Leaving the app stops it until you start it again.
+
+Select **Motion** in the Windows app to see live orientation, pitch, yaw, roll, sample rate and calibration health. Drag the phone model or focus it and use the arrow keys. Use **Reset view** or press Home to reset the view.
 
 ### Play and Edit Profiles
 
 - Open **Controllers**, select a profile, and tap **Play**. Wait for it to synchronize before using the controls. Open the play options with **Pause**, Android Back, or Escape. From there, choose **Resume Play**, **Release All Inputs**, or **End session**. Release All clears held and latched inputs, shows Windows confirmation when available, and keeps Play paused until you resume.
-- Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add** for controls and **Properties** for their bindings, appearance, and behavior. Tap the trash icon at the upper-left corner of a control on the editor canvas to remove it. Use **Undo** to restore a deleted control before leaving the editor.
-- In **Control properties → Button behavior**, choose **Hold** for press and release or **Toggle** to latch with one tap and release with the next. Enable **Show mini mode switch during Play** to switch modes during the session. If the layout has no safe space for a switch, use **Pause → Button modes**. Mode changes made during play last for that session. A latched button gets a persistent outline. Enable latch vibration here and choose a **Touch haptics** level under **Layout settings → Profile options**.
+- Choose **Edit** to change a custom profile, or **Edit a copy** to customize a built-in profile. Use **Add control** for controls and **Properties** for their bindings, appearance, and behavior. Tap the trash icon at the upper-left corner of a control on the editor canvas to remove it. Use **Undo** to restore a deleted control before leaving the editor.
+- In **Properties → Button behavior**, choose **Hold** for press and release or **Toggle** to latch with one tap and release with the next. Enable **Show mini mode switch during Play** to switch modes during the session. If the layout has no safe space for a switch, use **Pause → Button modes**. Mode changes made during play last for that session. A latched button gets a persistent outline. Enable latch vibration here and choose a **Touch haptics** level under **Layout settings → Profile options**.
 - For a left or right mouse button, enable **Move cursor while pressing** in **Button behavior**. Set that button’s drag sensitivity and inversion there. For camera movement from unused screen space, add **Pointer and motion → Full-screen touch-look** and adjust its sensitivity separately.
 - On **Controllers**, select a profile and choose **System**, **Portrait**, or **Landscape** beside its preview. The setting applies to that profile during play, and the preview updates immediately. **System** follows the current device orientation. In the editor, use layout settings for optional touch haptics. Add **Switch profile** and select a target to change profiles during play. Switching releases held input and waits for the next profile to synchronize.
 - Built-in motion profiles use their existing layout-level motion settings, including **Recenter** and optional shoulder-button activation. Custom layouts can also add individual gyroscopes with their own sensors, activation and bindings.
-- Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The orientation icon in the tools cycles through system rotation, portrait, and landscape. Paused options follow device rotation.
-- Drag the white preview handle down to collapse the preview or up to reopen it. Tapping the handle also works. In landscape, use the navigation menu to switch between labels and icons.
+- Drag the **Pause** or editor pencil icon to move it. Play and Edit use the same cutout-safe canvas, with a small **Recenter** icon at the top during motion play. Tap outside the editor tools to return to the canvas. The first row groups **Add control**, **Layout** and the orientation selector. **Properties** and **Input bindings** apply to the selected control. Tap **Resume** to return to the canvas. Paused options follow device rotation.
+- **My layouts** appears above the built-in layouts. Tap **Show preview** or drag its handle up to inspect the selected layout. The app remembers whether the preview is open. In landscape, use the navigation menu to switch between labels and icons.
 - In **Input bindings**, choose a slot and select **Capture keyboard or mouse**. Press a supported key or mouse button on an input device connected to the phone, or enter the displayed code in **Controller → Capture key or mouse button** in the Windows app. Start capture and press a key or click the capture area while it has focus.
 - Choose **Caps Lock** in the keyboard binding list to toggle the Windows keyboard state with a normal key pulse.
 - Use **More → Export profile bundle** to include a custom profile and its switch targets in one file. **Import JSON** accepts a single profile or a bundle. The editor’s **Show saved control colours** option displays personal colours while keeping the default palette available.
@@ -115,7 +119,7 @@ On Android, open **Sensors** and start streaming. Select **Motion** in the Windo
 
 In **Tilt Racing**, hold the phone in a comfortable landscape position and tap **Tilt** to set straight ahead. Turn the phone like a steering wheel or lower one edge. Small turns tap A (left) or D (right). Larger turns lengthen each press and shorten the gap until the key stays down. Return to center to release. Tap **Tilt** off and on again to recenter.
 
-Choose **Edit a copy** for Tilt Racing or **Edit** for a custom controller. Select the Tilt button, open the pencil menu, then choose **Control properties → Tilt sensitivity**. Use **Set neutral** to test the angle and timing in the preview without sending keys to the PC. Tap **Apply**, then **Save**. Each Tilt control keeps its own sensitivity and left/right bindings.
+Choose **Edit a copy** for Tilt Racing or **Edit** for a custom controller. Select the Tilt button, open the pencil menu, then choose **Properties → Tilt sensitivity**. Use **Set neutral** to test the angle and timing in the preview without sending keys to the PC. Tap **Apply**, then **Save**. Each Tilt control keeps its own sensitivity and left/right bindings.
 
 | Sensitivity | First tap | Continuous hold |
 | ----------- | --------- | --------------- |
@@ -128,7 +132,7 @@ At the default 50%, a steady 25° turn targets 64 ms down and 165 ms up. A 45° 
 ### Universal Motion Mapping
 
 1. Open **Controllers**, select or create a custom profile, and tap **Edit**. Open the editor tools, select **Add control**, and choose **Gyroscope** under **Pointer and motion**.
-2. Position the control on the canvas. Select it and open **Control properties** or **Input bindings**. **Position and size** and **Appearance** let you change the geometry, label, colours and transparency. The existing Arrange, trash and edit history actions work with gyroscopes.
+2. Position the control on the canvas. Select it and open **Properties** or **Input bindings**. **Position and size** and **Appearance** let you change the geometry, label, colours and transparency. The existing Arrange, trash and edit history actions work with gyroscopes.
 3. New gyroscopes start switched off in **Toggle** mode. Tap the gyro to turn it on or off. Tap its badge in Play to switch between **Hold** and **Toggle** for the session. Switching modes releases the gyro. Save a permanent choice in **Activation behavior**, where **Always active** is also available.
 4. Under **Input sensor**, choose **Orientation / tilt** for sustained output at a held angle, or **Raw gyroscope** for output proportional to rotation speed. Use orientation for steering and flight controls. Use raw gyro for camera movement that stops when you stop rotating.
 5. Open **Axis mappings** and pick **Pitch**, **Yaw** or **Roll**. Open **Positive direction** or **Negative direction** to add up to four mappings for that direction. Use **Axis tuning** to enable or invert the axis and set travel or rate, sensitivity, dead zone, smoothing, output limit, response curve and digital press/release thresholds.
@@ -256,7 +260,7 @@ npm run test:android
 npm run start:gamepad -- -BuildOnly
 ```
 
-Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. With builds stopped, `npm run clean` removes temporary build outputs. Close Android Studio before running `npm run clean -- -BuildCaches` to remove the project's Android build outputs and caches.
+Use `npm run test:android -- -Package` to build and verify a debug APK and checksum under `dist/`. With builds stopped, `npm run clean` removes Android intermediates and the three Windows projects' generated `bin/` and `obj/` directories. Close Android Studio before running `npm run clean -- -BuildCaches` to also remove Android build outputs and project caches. Both commands preserve `.tools/`, `dist/`, `outputs/`, `profiles/` and `work/`.
 
 For phone navigation checks, install the source-built APK and open **Connect** in portrait on an unlocked device. Start each command on the **Connect** screen. The editor tests discard their temporary drafts. Pass `-Serial YOUR_ADB_SERIAL` for a wireless device or to select among multiple devices. Allow camera access before running `-QrScanner`. Add `-VerifyPreview` to the gyroscope check to exercise neutral calibration on a device with a rotation-vector sensor.
 

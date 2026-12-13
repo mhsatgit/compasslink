@@ -33,6 +33,10 @@ internal data class MotionQuaternion(val x: Double, val y: Double, val z: Double
 
     private fun dot(q: MotionQuaternion) = x * q.x + y * q.y + z * q.z + w * q.w
     fun inverse() = MotionQuaternion(-x, -y, -z, w) // Unit quaternion.
+
+    /** Display axes in world space. Keep the natural-device quaternion on the wire. */
+    fun forDisplay(rotation: Int) = this * screenBasis[rotation]
+
     operator fun times(q: MotionQuaternion) = MotionQuaternion(
         w * q.x + x * q.w + y * q.z - z * q.y,
         w * q.y - x * q.z + y * q.w + z * q.x,

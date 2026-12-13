@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Windows.Controls;
 
@@ -22,8 +23,9 @@ internal sealed partial class MainWindow
         sensors.Children.Add(health);
         sensors.Children.Add(diagnostics);
 
-        long priorCount = 0;
-        DateTime measured = DateTime.UtcNow;
+        // Entering Motion mid-session must not count all previous samples in the first second.
+        long? priorCount = null;
+        var measurement = new Stopwatch();
         double rate = 0;
         return () =>
         {
@@ -34,17 +36,24 @@ internal sealed partial class MainWindow
             if (fresh) model.Update(q);
             angles.Text = fresh ? $"{Angles(q)}\nQuaternion  {Vector(last.Get("q"), 4)}" : "Waiting for live orientation";
             long count = (long)(telemetry.Get("count").Exists() ? telemetry.Get("count").Number() : 0);
-            var now = DateTime.UtcNow;
-            double elapsed = (now - measured).TotalSeconds;
-            if (elapsed >= 1)
+            double elapsed = measurement.Elapsed.TotalSeconds;
+            if (!fresh || priorCount is null || count < priorCount.Value)
             {
-                rate = Math.Max(0, count - priorCount) / elapsed;
-                measured = now;
+                rate = double.NaN;
+                priorCount = fresh ? count : null;
+                measurement.Restart();
+            }
+            else if (elapsed >= 1)
+            {
+                rate = (count - priorCount.Value) / elapsed;
+                measurement.Restart();
                 priorCount = count;
             }
             double phoneRate = Active.Get("sensorHz").Number();
+            double displayedRate = double.IsFinite(phoneRate) ? phoneRate : rate;
             sample.Text = $"Source   {last.Get("sensor").Text("—")}   ·   Samples   {count:N0}   ·   " +
-                (fresh ? $"{(double.IsFinite(phoneRate) ? phoneRate : rate):0.0} Hz" : "Sensor stream is stale or disconnected");
+                (!fresh ? "Sensor stream is stale or disconnected" :
+                    double.IsFinite(displayedRate) ? $"{displayedRate:0.0} Hz" : "Measuring…");
             if (!motion.Exists())
             {
                 health.Text = "Start a motion profile on Android to view calibration and mapping data.";

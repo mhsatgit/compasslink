@@ -238,12 +238,15 @@ test("local TCP samples reach the desktop snapshot with framing, validation and 
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(state.connected, false);
+    assert.equal(state.stale, true);
+    assert.deepEqual(state.last.q, [0, 0, 0, 1]);
     const noisy = net.createConnection({
       host: "127.0.0.1",
       port: ports.sensorPort,
     });
     try {
       await once(noisy, "connect");
+      assert.equal(app.snapshot().stale, true);
       const closed = once(noisy, "close");
       noisy.write("{}\n".repeat(700));
       await closed;

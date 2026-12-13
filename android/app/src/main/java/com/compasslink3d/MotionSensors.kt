@@ -71,6 +71,7 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
     fun available(kind: MotionSensor) = readings[kind.ordinal].sensor != null
     fun rate(kind: MotionSensor?, now: Long) = kind?.let { readings[it.ordinal].rate.hz(now) }
     fun label(kind: MotionSensor?) = kind?.let { readings[it.ordinal].sensor?.name }
+    fun accuracy(kind: MotionSensor?) = kind?.let { readings[it.ordinal].accuracy }
     fun timestamp(kind: MotionSensor?) = kind?.let { readings[it.ordinal].timestamp } ?: 0L
 
     fun configure(streaming: Boolean, advanced: Boolean, legacyTilt: Boolean,
@@ -147,6 +148,7 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun pose(kind: MotionSensor): MotionQuaternion? {
+        if (timestamp(kind) == 0L) return null
         val (w, x, y, z) = readings[kind.ordinal].values
         return MotionQuaternion(x.toDouble(), y.toDouble(), z.toDouble(), w.toDouble()).normalized()
     }

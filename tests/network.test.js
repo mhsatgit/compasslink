@@ -369,6 +369,21 @@ test(
   },
 );
 
+test("a resumed sensor stream starts a new rate window", async (t) => {
+  const fixture = await setup(t);
+  const { invite } = await fixture.command({ action: "pair" });
+  const device = await fixture.pair(invite.ticket);
+  const phone = await fixture.connect();
+  await fixture.authenticate(phone, device);
+  for (const nonce of [1, 2]) {
+    phone.socket.write(frame(sample) + frame(link("ping", { nonce })));
+    assert.equal((await phone.read()).nonce, nonce);
+    assert.equal((await fixture.get()).active.sensorHz, null);
+    if (nonce === 1) await new Promise((resolve) => setTimeout(resolve, 1050));
+  }
+  assert.equal(fixture.state().count, 2);
+});
+
 test(
   "authenticated frames, controller profiles and native release use the shared receiver",
   { timeout: 8000 },

@@ -2,10 +2,8 @@ package com.compasslink3d
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
 import android.view.Gravity
 import android.view.View
 import android.view.MotionEvent
@@ -19,10 +17,47 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal fun Context.workspaceHeader(title: String, action: View? = null) = LinearLayout(this).apply {
+    minimumHeight = px(48)
+    gravity = Gravity.CENTER_VERTICAL
+    addView(heading(title).apply { textSize = 30f }, LinearLayout.LayoutParams(0, -2, 1f))
+    if (action != null) addView(action)
+}
+
+internal fun Context.workspacePanels(first: View, second: View) = object : LinearLayout(this) {
+    init {
+        orientation = VERTICAL
+        addView(first, LayoutParams(-1, -2))
+        addView(second, LayoutParams(-1, -2).apply { topMargin = context.px(12) })
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val wide = MeasureSpec.getSize(widthMeasureSpec) >= context.px(560) &&
+            resources.configuration.fontScale < 1.35f
+        val direction = if (wide) HORIZONTAL else VERTICAL
+        if (orientation != direction) {
+            orientation = direction
+            val cardWidth = if (wide) 0 else LayoutParams.MATCH_PARENT
+            val cardWeight = if (wide) 1f else 0f
+            (first.layoutParams as LayoutParams).apply {
+                width = cardWidth
+                weight = cardWeight
+            }
+            second.layoutParams = (second.layoutParams as LayoutParams).apply {
+                width = cardWidth
+                weight = cardWeight
+                marginStart = if (wide) context.px(12) else 0
+                topMargin = if (wide) 0 else context.px(12)
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+}
+
 internal enum class Destination(val title: String, val icon: Int) {
     CONNECT("Connect", R.drawable.ic_controller_signal),
     CONTROLLERS("Controllers", R.drawable.ic_controller_gamepad),
-    SENSORS("Sensors", R.drawable.ic_controller_phone)
+    SENSORS("Sensors", R.drawable.ic_controller_gyroscope)
 }
 
 internal fun Context.navigationShell(active: Destination, body: View, navigate: (Destination) -> Unit): View {
@@ -31,13 +66,19 @@ internal fun Context.navigationShell(active: Destination, body: View, navigate: 
     fun navigation(rail: Boolean) = LinearLayout(this).apply {
         orientation = if (rail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         gravity = if (rail) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        if (!rail) setPadding(0, px(8), 0, 0)
         for (next in Destination.entries) {
             val select = { if (next != active) navigate(next) }
-            val action = if (rail && collapsed) iconButton(next.title, next.icon, select)
-                else builderButton(next.title, icon = next.icon, click = select)
+            val action = when {
+                rail && collapsed -> iconButton(next.title, next.icon, select)
+                rail -> builderButton(next.title, icon = next.icon, click = select)
+                else -> stackedButton(next.title, next.icon, select).apply {
+                    if (active == next) compoundDrawableTintList = ColorStateList.valueOf(CANVAS_ACCENT)
+                }
+            }
             action.isSelected = active == next
             val params = if (rail) LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6) }
-                else LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(3) }
+                else LinearLayout.LayoutParams(0, -1, 1f).apply { if (next != Destination.SENSORS) marginEnd = px(6) }
             addView(action, params)
         }
     }
@@ -199,18 +240,26 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
     private data class Drag(val y: Float, val height: Int, val velocity: VelocityTracker, var moved: Boolean = false)
     private var drag: Drag? = null
     private var maximum = context.px(172)
-    private var expanded = true
+    private val preferences = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+    private var expanded = preferences.getBoolean("preview_expanded", false)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val minVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity * 4
+    private val caption = context.hint("").apply {
+        gravity = Gravity.CENTER
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     private val handle = object : FrameLayout(context) {
         override fun performClick() = super.performClick()
     }.apply {
         isFocusable = true
         setOnClickListener { settle(!expanded) }
         addView(View(context).apply {
-            background = context.roundedSurface(CANVAS_TEXT, 2)
+            background = context.roundedSurface(MUTED_TEXT, 2)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, FrameLayout.LayoutParams(context.px(36), context.px(3), Gravity.CENTER))
+        }, FrameLayout.LayoutParams(context.px(36), context.px(3), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = context.px(6)
+        })
+        addView(caption, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = context.px(4) })
     }
     private val area = preview
     val contentHeight: Int get() = area.layoutParams.height
@@ -219,8 +268,8 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
         orientation = VERTICAL
         addView(handle, LayoutParams(-1, context.px(48)))
         addView(area, LayoutParams(-1, maximum))
-        settle(true)
-        handle.setOnTouchListener { _, event ->
+        settle(expanded)
+        handle.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -238,7 +287,7 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
                     it.velocity.trackScreenPosition(event)
                     it.velocity.computeCurrentVelocity(1000)
                     val velocity = it.velocity.yVelocity
-                    if (!it.moved) handle.performClick()
+                    if (!it.moved) view.performClick()
                     else settle(if (abs(velocity) > minVelocity) velocity < 0 else area.layoutParams.height * 2 >= maximum)
                     endDrag()
                 }
@@ -279,40 +328,10 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
     }
 
     private fun settle(open: Boolean) {
+        if (expanded != open) preferences.edit().putBoolean("preview_expanded", open).apply()
         expanded = open
         resize(if (open) maximum else 0)
+        caption.setText(if (open) R.string.preview_hide else R.string.preview_show)
         handle.contentDescription = if (open) "Hide controller preview" else "Show controller preview"
-    }
-}
-
-internal class OrientationGauge(context: Context) : View(context) {
-    private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val needle = Path()
-    private var heading: Float? = null
-    private var stale = false
-    private var rotation = 0
-    fun pose(q: MotionQuaternion?, lastKnown: Boolean = false) {
-        val value = q?.headingDegrees()?.toFloat()
-        val currentRotation = display?.rotation ?: 0
-        if (value == heading && stale == lastKnown && rotation == currentRotation && contentDescription != null) return
-        heading = value
-        stale = lastKnown
-        rotation = currentRotation
-        contentDescription = value?.let {
-            "${if (lastKnown) "Last known heading" else "Heading"} ${it.roundToInt() % 360} degrees"
-        } ?: "Heading unavailable"
-        invalidate()
-    }
-    override fun onDraw(canvas: Canvas) {
-        val radius = min(width, height) * .40f
-        canvas.translate(width / 2f, height / 2f)
-        pen.color = PANEL_COLOR
-        canvas.drawCircle(0f, 0f, radius, pen)
-        pen.color = MUTED_TEXT
-        repeat(24) { canvas.drawLine(0f, -radius, 0f, -radius * .92f, pen); canvas.rotate(15f) }
-        canvas.rotate((heading ?: return) - rotation * 90f)
-        pen.color = if (stale) MUTED_TEXT else CANVAS_ACCENT
-        canvas.drawPath(needle.apply { rewind(); moveTo(0f, -radius*.83f); lineTo(radius*.19f, radius*.35f)
-            lineTo(0f, radius*.16f); lineTo(-radius*.19f, radius*.35f); close() }, pen)
     }
 }

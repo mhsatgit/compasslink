@@ -68,6 +68,8 @@ function createCompassServer({
   network: networkOptions = false,
 } = {}) {
   const state = { last: null, receivedAt: null, count: 0 };
+  let poseSocket = null;
+  let poseAt = null;
   let motion = null;
   let motionSocket = null;
   let motionAt = null;
@@ -90,16 +92,14 @@ function createCompassServer({
   const captures = createInputCapture(authorization);
 
   function snapshot() {
-    const age =
-      state.receivedAt === null ? null : (Date.now() - state.receivedAt) / 1000;
+    const now = performance.now();
+    const age = poseAt === null ? null : (now - poseAt) / 1000;
     return {
       ...state,
       age,
       connected: clients.size > 0,
-      stale: age === null || age > 2,
-      motion: motion
-        ? { ...motion, age: (Date.now() - motionAt) / 1000 }
-        : null,
+      stale: poseSocket === null || age === null || age > 2,
+      motion: motion ? { ...motion, age: (now - motionAt) / 1000 } : null,
       controller: controller.snapshot(),
     };
   }
@@ -192,18 +192,19 @@ function createCompassServer({
             packet,
             Boolean(policy),
           );
-          const received = Date.now();
           if (diagnostics) {
             motion = diagnostics;
-            motionAt = received;
+            motionAt = now;
             motionSocket = socket;
           } else if (socket === motionSocket) {
             motion = null;
           }
           if (sample.q) {
             policy?.sensor();
+            poseSocket = socket;
+            poseAt = now;
             state.last = sample;
-            state.receivedAt = received;
+            state.receivedAt = Date.now();
             state.count++;
           }
         } catch {
@@ -214,6 +215,7 @@ function createCompassServer({
     });
     socket.on("close", () => {
       clients.delete(socket);
+      if (socket === poseSocket) poseSocket = null;
       if (socket === motionSocket) {
         motion = null;
         motionSocket = null;

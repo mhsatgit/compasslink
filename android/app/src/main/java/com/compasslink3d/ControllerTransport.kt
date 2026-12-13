@@ -63,7 +63,8 @@ internal class ControllerTransport(
         @Volatile var roundTripMs: Long? = null
     }
 
-    private val latest = AtomicReference<SensorSample?>()
+    private val samples = SensorOutbox()
+    val sentPoses get() = samples.sent
     private val requested = AtomicReference(descriptor?.let(::ProfileRequest))
     @Volatile var freshMotion = emptyList<String>()
     private val connection = AtomicReference<Socket?>()
@@ -114,7 +115,7 @@ internal class ControllerTransport(
                     } finally {
                         readyLink.getAndSet(null)?.clearInput()
                         controllerLink.set(null)
-                        latest.set(null)
+                        samples.discard()
                         freshMotion = emptyList()
                         connection.getAndSet(null)?.let(::closeSocket)
                         opened?.socket?.let(::closeSocket)
@@ -150,7 +151,7 @@ internal class ControllerTransport(
                 }.toString())
             }
             if (now >= nextSample) {
-                latest.getAndSet(null)?.let { writer.sendLine(it.encode()) }
+                samples.writeLatest { writer.sendLine(it.encode()) }
                 nextSample = now + 20
             }
             if (link == null) {
@@ -305,10 +306,10 @@ internal class ControllerTransport(
     }
 
     fun send(sample: SensorSample) {
-        if (running) latest.set(sample)
+        if (running) samples.offer(sample)
     }
 
-    fun clearSamples() { latest.set(null) }
+    fun clearSamples() = samples.reset()
 
     fun discardPointer(id: String) {
         readyLink.get()?.let { link ->
@@ -372,7 +373,7 @@ internal class ControllerTransport(
         readyLink.set(null)
         connection.getAndSet(null)?.let(::closeSocket)
         worker?.interrupt()
-        latest.set(null)
+        samples.discard()
     }
 
     private fun BufferedWriter.sendLine(line: String, flushNow: Boolean = true) {

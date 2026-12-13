@@ -156,14 +156,17 @@ if ($PackagedFlow) {
     Tap 'Start streaming'
     try {
         Start-Sleep -Seconds 2
+        [void](Find-Action 'Stop streaming')
+        [void](Find-Action 'Streaming')
         Write-Output 'Sensor streaming is running. Observe sample count, source, and orientation on the native Motion page.'
         Capture-Phase 'android-sensors'
     } finally {
-        # The continuously updated sensor labels prevent an idle hierarchy dump during streaming.
+        # Backgrounding must stop streaming even when the PC connection is healthy.
         & $adb @device shell input keyevent KEYCODE_HOME
         & $adb @device shell am start -W -n com.compasslink3d/.MainActivity | Out-Null
     }
     [void](Find-Action 'Start streaming')
+    [void](Find-Action 'Stream paused')
     Write-Output 'Backgrounding Android stopped live streaming.'
     Tap 'Controllers'
     Capture-Phase 'android-controller-library'
@@ -332,6 +335,10 @@ if ($ButtonSettings) {
     Tap 'Sensors'
     if (Read-Screen | Where-Object { $_.text -eq 'Connections' }) { Tap 'Sensors' }
     [void](Find-Action 'Manage connection')
+    [void](Find-Action 'Start streaming')
+    Reveal-Action 'Quaternion details'
+    Tap 'Quaternion details'
+    Tap 'Hide quaternion details'
     Back
     [void](Find-Action 'Scan QR code')
     Tap 'Controllers'
