@@ -262,6 +262,7 @@ class MainActivity : Activity() {
         }) { event -> onControllerInput(profile.hybrid?.gyroControl, event) }.apply {
             originalAppearance = !profile.builtIn && profile.hybrid?.originalAppearance == true
             onPointerReleased = { id -> transport?.discardPointer(id) }
+            onGyroMode = { id, mode -> gyroscopes[id]?.changeMode(mode) }
             onGyroscopeStatus = { id ->
                 gyroscopes[id]?.status(SystemClock.elapsedRealtimeNanos()) ?: GyroscopeStatus.UNAVAILABLE
             }
@@ -410,7 +411,8 @@ class MainActivity : Activity() {
                         playSurface?.feedback(profile.hybrid?.haptics ?: TouchHaptics.OFF)
                     }
                     universalPanel = panel
-                    addView(panel.view, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+                    val position = if (motion == null) Gravity.CENTER_HORIZONTAL else Gravity.START
+                    addView(panel.view, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or position))
                 }
                 playStatus = builderButton("", icon = R.drawable.ic_controller_refresh) { manageOrRetry() }.apply {
                     gravity = Gravity.CENTER

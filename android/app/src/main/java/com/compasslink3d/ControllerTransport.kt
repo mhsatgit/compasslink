@@ -192,8 +192,13 @@ internal class ControllerTransport(
                     touchWritten = true
                 }
                 if (touchWritten) writer.flush()
-                if (now >= nextContinuous && link.ordered.isEmpty) {
-                    val updates = link.continuous.drain()
+                if (link.ordered.isEmpty) {
+                    // Gyro reports are already paced and integrated by the sensor processor.
+                    // Do not quantize them a second time to the slower analog update interval.
+                    val updates = if (now >= nextContinuous) {
+                        nextContinuous = now + 25
+                        link.continuous.drain()
+                    } else link.continuous.drainGyroscopes()
                     var written = false
                     for (update in updates) {
                         if (pending.request !== requested.get()) break
@@ -206,7 +211,6 @@ internal class ControllerTransport(
                         written = true
                     }
                     if (written) writer.flush()
-                    nextContinuous = now + 25
                 }
                 if (link.touch.hasPending) continue
             }
@@ -358,7 +362,7 @@ internal class ControllerTransport(
             event is ControllerInput.TouchPointer -> link.touch.offer(event)
             else -> link.continuous.offer(event)
         }
-        if (ordered || event is ControllerInput.TouchPointer || event is ControllerInput.Pointer)
+        if (ordered || event is ControllerInput.TouchPointer || event is ControllerInput.Pointer || event is ControllerInput.Gyroscope)
             link.wake.offer(Unit)
         true
     }

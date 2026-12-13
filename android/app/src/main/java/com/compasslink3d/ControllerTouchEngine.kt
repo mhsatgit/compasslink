@@ -36,6 +36,7 @@ internal class ControllerTouchEngine(
     private val onSwitch: (String) -> Unit = {},
     private val onLatch: () -> Unit = {},
     private val onPointerReleased: (String) -> Unit = {},
+    private val onGyroMode: (String, ButtonActivation) -> Unit = { _, _ -> },
 ) {
     private data class Contact(
         var target: PhysicalControl?,
@@ -76,16 +77,20 @@ internal class ControllerTouchEngine(
     fun tiltEnabled(id: String) = steering?.control?.id == id
     fun tracksPointer(id: Int) = contacts[id]?.pointer != null
     fun latched(id: String) = id in latched
-    fun activation(control: LayoutControl) = if (control.buttonActivationIn(mode))
-        modes[control.id] ?: control.settings.button.activation else ButtonActivation.HOLD
+    fun activation(control: LayoutControl) = modes[control.id] ?: when {
+        control.gyroscope?.activation == GyroEnable.TOGGLE -> ButtonActivation.TOGGLE
+        control.buttonActivationIn(mode) -> control.settings.button.activation
+        else -> ButtonActivation.HOLD
+    }
 
     fun switchMode(control: LayoutControl): Boolean {
-        if (!control.buttonActivationIn(mode) || !control.settings.button.showModeSwitch) return false
+        if (!control.hasModeSwitch(mode)) return false
         val next = if (activation(control) == ButtonActivation.HOLD) ButtonActivation.TOGGLE else ButtonActivation.HOLD
         modes[control.id] = next
         for (contact in contacts.values) {
             if (contact.target?.model?.id == control.id) contact.tapAllowed = false
         }
+        if (control.gyroscope != null) onGyroMode(control.id, next)
         if (next == ButtonActivation.HOLD && latched.remove(control.id)) {
             changeOwner(control, Slot.PRESS, false)
             if (control.settings.button.latchHaptics) onLatch()
@@ -94,6 +99,13 @@ internal class ControllerTouchEngine(
     }
 
     private fun toggleLatch(control: LayoutControl) {
+        if (control.gyroscope != null) {
+            // The processor owns the toggle, including automatic release on a stale sensor.
+            emit(ControllerInput.Digital(control.id, Slot.PRESS, true))
+            emit(ControllerInput.Digital(control.id, Slot.PRESS, false))
+            onPress()
+            return
+        }
         val down = !latched.remove(control.id)
         if (down) latched.add(control.id)
         changeOwner(control, Slot.PRESS, down)
@@ -114,7 +126,7 @@ internal class ControllerTouchEngine(
         val model = target.model
         val activation = activation(model)
         val drag = model.mouseDragIn(mode)
-        if (drag || activation == ButtonActivation.TOGGLE) {
+        if (drag || activation == ButtonActivation.TOGGLE || model.gyroscope != null) {
             if (touched(model.id)) return
             val pointer = if (drag) TouchPointer(model, density, point, time,
                 sensitivity = model.settings.button.dragSensitivity, ordered = true) else null
@@ -141,7 +153,7 @@ internal class ControllerTouchEngine(
             return
         }
         if (contact.target?.model?.type?.capturesDrag != true) {
-            val next = hit(point)?.takeUnless { item -> item.model.type.capturesDrag ||
+            val next = hit(point)?.takeUnless { item -> item.model.type.capturesDrag || item.model.gyroscope != null ||
                 item != contact.target && (activation(item.model) == ButtonActivation.TOGGLE || item.model.mouseDragIn(mode)) }
             if (next != contact.target) {
                 changeSlots(contact, emptySet())

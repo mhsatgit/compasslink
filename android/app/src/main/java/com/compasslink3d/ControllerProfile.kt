@@ -164,6 +164,8 @@ internal data class LayoutControl(
         (pressBinding?.target == "LEFT" || pressBinding?.target == "RIGHT")
 
     fun buttonActivationIn(mode: OutputMode) = supportsButtonActivation && pressBinding?.supports(mode) == true
+    fun hasModeSwitch(mode: OutputMode) = gyroscope?.let { it.activation != GyroEnable.ALWAYS }
+        ?: (buttonActivationIn(mode) && settings.button.showModeSwitch)
     fun mouseDragIn(mode: OutputMode) = supportsMouseDrag && settings.button.dragMouse && mode != OutputMode.GAMEPAD
 
     fun normalizeButtonBehavior(): LayoutControl {
@@ -284,7 +286,7 @@ internal fun newControl(type: ControlType): LayoutControl {
     val style = if (type == ControlType.JOYSTICK) ControlStyle(shape = ControlShape.CIRCLE) else ControlStyle()
     val settings = if (type == ControlType.TOUCH_LOOK) ControlSettings(sensitivity = .5, tapToClick = false) else ControlSettings()
     return LayoutControl(UUID.randomUUID().toString(), type, type.title, geometry, style, keys, settings,
-        if (type == ControlType.GYROSCOPE) GyroscopeSettings() else null)
+        if (type == ControlType.GYROSCOPE) GyroscopeSettings.mouseLook() else null)
 }
 
 internal val DEFAULT_PROFILE = ControllerProfile(

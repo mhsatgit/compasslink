@@ -21,17 +21,24 @@ internal class GyroscopePlayPanel(
         visibility = View.GONE
     }
     val view = context.builderRoot().apply {
-        addView(context.builderButton("Calibrate motion", icon = R.drawable.ic_controller_gyroscope) {
-            if (processors.size == 1) calibrate(processors.values)
+        addView(context.builderButton("Recenter", icon = R.drawable.ic_controller_gyroscope) {
+            if (processors.size == 1) recenter(processors.values)
             else if (ready()) scroll.visibility = if (scroll.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }.apply {
+            setOnLongClickListener {
+                calibrate(processors.values)
+                true
+            }
         })
         addView(status)
         if (processors.size > 1) {
             choices.background = context.angularSurface(PANEL_COLOR, CONTROL_OUTLINE)
+            choices.addView(context.builderButton("Recenter all") { recenter(processors.values) })
             choices.addView(context.builderButton("Calibrate all") { calibrate(processors.values) })
             for (control in controls) {
                 val processor = processors[control.id] ?: continue
-                choices.addView(context.builderButton(control.displayName) { calibrate(listOf(processor)) })
+                choices.addView(context.builderButton("Recenter · ${control.displayName}") { recenter(listOf(processor)) })
+                choices.addView(context.builderButton("Calibrate · ${control.displayName}") { calibrate(listOf(processor)) })
             }
             addView(scroll)
         }
@@ -41,6 +48,14 @@ internal class GyroscopePlayPanel(
         if (scroll.visibility != View.VISIBLE) return false
         scroll.visibility = View.GONE
         return true
+    }
+
+    private fun recenter(items: Collection<GyroscopeProcessor>) {
+        dismissChoices()
+        if (!ready()) return
+        val now = SystemClock.elapsedRealtimeNanos()
+        items.forEach { it.recenter(now) }
+        feedback()
     }
 
     private fun calibrate(items: Collection<GyroscopeProcessor>) {

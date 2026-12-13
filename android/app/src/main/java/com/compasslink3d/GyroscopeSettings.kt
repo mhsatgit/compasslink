@@ -26,7 +26,10 @@ internal data class GyroRoute(val binding: Binding, val sign: Int = 1) {
     val reversible get() = output in listOf(GyroOutput.MOUSE, GyroOutput.WHEEL) ||
         output == GyroOutput.XBOX_AXIS && binding.target !in GAMEPAD_TRIGGERS
     val description get() = when (output) {
-        GyroOutput.MOUSE, GyroOutput.XBOX_AXIS -> "${output.title} · ${binding.target.replace('_', ' ')}${if (reversible) " · ${if (sign == 1) "+" else "−"}" else ""}"
+        GyroOutput.MOUSE -> "Mouse " + if (binding.target == "X") {
+            if (sign > 0) "right" else "left"
+        } else if (sign > 0) "down" else "up"
+        GyroOutput.XBOX_AXIS -> "${output.title} · ${binding.target.replace('_', ' ')}${if (reversible) " · ${if (sign == 1) "+" else "−"}" else ""}"
         GyroOutput.WHEEL -> if (sign == 1) "Scroll up" else "Scroll down"
         else -> binding.description
     }
@@ -126,11 +129,13 @@ internal data class GyroscopeSettings(
     val axes: List<GyroAxisSettings> = List(3) { GyroAxisSettings() },
     val neutral: MotionQuaternion? = null,
     val bias: MotionVector = MotionVector(0.0, 0.0, 0.0),
+    val minimumDegrees: Double = 0.0,
 ) {
     val routes get() = axes.filter { it.enabled }.flatMap { it.positive + it.negative }
 
     fun encode() = JSONObject().put("activation", activation.name).put("source", source.name)
         .put("showIndicator", showIndicator).put("countdown", countdown)
+        .put("minimumDegrees", minimumDegrees)
         .put("axes", JSONArray(axes.map(GyroAxisSettings::encode)))
         .put("bias", JSONArray(listOf(bias.x, bias.y, bias.z)))
         .put("neutral", neutral?.let { JSONArray(listOf(it.x, it.y, it.z, it.w)) } ?: JSONObject.NULL)
@@ -143,8 +148,20 @@ internal data class GyroscopeSettings(
         }))
 
     companion object {
+        fun mouseLook(): GyroscopeSettings {
+            fun pointer(direction: String): GyroAxisSettings {
+                val route = GyroRoute(Binding(BindingType.POINTER, direction), -1)
+                // At full rate Windows emits 1,200 counts/s. Keep small corrections linear.
+                return GyroAxisSettings(rate = 180.0, deadZone = .0075, smoothingMs = 14.0,
+                    positive = listOf(route), negative = listOf(route.copy(sign = 1)))
+            }
+            return GyroscopeSettings(activation = GyroEnable.TOGGLE, source = MotionSource.GYROSCOPE,
+                minimumDegrees = 1.5, axes = listOf(pointer("Y"), pointer("X"), GyroAxisSettings(enabled = false)))
+        }
+
         fun decode(data: JSONObject, keys: Set<String>): GyroscopeSettings {
-            data.fields("activation", "source", "showIndicator", "countdown", "axes", "bias", "neutral")
+            val original = arrayOf("activation", "source", "showIndicator", "countdown", "axes", "bias", "neutral")
+            if (data.has("minimumDegrees")) data.fields(*original, "minimumDegrees") else data.fields(*original)
             val axes = data.getJSONArray("axes")
             require(axes.length() == GYRO_AXES.size)
             val bias = data.getJSONArray("bias").components(3, .25)
@@ -158,6 +175,7 @@ internal data class GyroscopeSettings(
                 data.strictFlag("showIndicator"), data.strictFlag("countdown"),
                 List(axes.length()) { GyroAxisSettings.decode(axes.getJSONObject(it), keys) },
                 neutral, MotionVector(bias[0], bias[1], bias[2]),
+                if (data.has("minimumDegrees")) data.finite("minimumDegrees", 0.0, 30.0) else 1.5,
             )
         }
     }

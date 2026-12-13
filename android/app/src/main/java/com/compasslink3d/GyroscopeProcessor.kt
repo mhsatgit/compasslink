@@ -5,9 +5,44 @@ import kotlin.math.atan2
 import kotlin.math.expm1
 import kotlin.math.sqrt
 
-private const val GYRO_REPORT_NS = 25_000_000L
+// The receiver permits 65 reports/s per control. One report per 16 ms UI tick stays below it.
+private const val GYRO_REPORT_NS = 16_000_000L
 private const val GYRO_KEEPALIVE_NS = 250_000_000L
 private const val BIAS_SAMPLE_NS = 800_000_000L
+
+/** Gate each motion stroke by signed angular displacement, not a single spike in angular speed. */
+internal class GyroTravelGate {
+    private var degrees = 0.0
+    private var quiet = 0.0
+    private var moving = false
+
+    fun reset() {
+        degrees = 0.0
+        quiet = 0.0
+        moving = false
+    }
+
+    fun fraction(speed: Double, seconds: Double, minimum: Double, noise: Double): Double {
+        if (minimum == 0.0) return 1.0
+        if (seconds <= 0.0 || seconds > .06) {
+            reset()
+            return 0.0
+        }
+        if (abs(speed) <= maxOf(.8, noise)) {
+            quiet += seconds
+            if (quiet >= .12) reset()
+            return 0.0
+        }
+        quiet = 0.0
+        if (moving) return 1.0
+        val step = speed * seconds
+        degrees += step
+        if (abs(degrees) < minimum) return 0.0
+        moving = true
+        // Discard travel inside the threshold. Never replay it as a jump when the gate opens.
+        return ((abs(degrees) - minimum) / abs(step)).coerceIn(0.0, 1.0)
+    }
+}
 
 internal enum class GyroscopeStatus(val title: String) {
     UNAVAILABLE("Unavailable"), NEEDS_CENTER("Set neutral"), CALIBRATING("Calibrating"), INACTIVE("Inactive"), ACTIVE("Active"),
@@ -19,6 +54,7 @@ internal class GyroscopeProcessor(
     private val emit: (ControllerInput.Gyroscope) -> Unit = {},
 ) {
     private val filtered = DoubleArray(3)
+    private val gates = Array(3) { GyroTravelGate() }
     val raw = DoubleArray(3)
     val levels = DoubleArray(3)
     private val travel = DoubleArray(6)
@@ -31,7 +67,8 @@ internal class GyroscopeProcessor(
     private var timestamp = 0L
     private var reportedAt = 0L
     private var sentActive = false
-    private var enabled = settings.activation == GyroEnable.ALWAYS
+    private var activation = settings.activation
+    private var enabled = activation == GyroEnable.ALWAYS
     private var rotation = -1
     private var pose: MotionQuaternion? = null
     private var relativePose = MotionQuaternion.IDENTITY
@@ -57,14 +94,35 @@ internal class GyroscopeProcessor(
         else -> GyroscopeStatus.INACTIVE
     }
 
+    fun changeMode(mode: ButtonActivation) {
+        clearOutput()
+        activation = if (mode == ButtonActivation.HOLD) GyroEnable.HOLD else GyroEnable.TOGGLE
+        enabled = false
+    }
+
     fun press(down: Boolean) {
-        val next = when (settings.activation) {
+        val next = when (activation) {
             GyroEnable.ALWAYS -> true
             GyroEnable.HOLD -> down
             GyroEnable.TOGGLE -> if (down) !enabled else enabled
         }
         if (next != enabled) clearOutput()
         enabled = next
+    }
+
+    fun recenter(now: Long) {
+        clearOutput()
+        calibration = null
+        if (settings.source == MotionSource.ORIENTATION) {
+            neutral = pose.takeIf { freshMotion(timestamp, now) }
+            relativePose = MotionQuaternion.IDENTITY
+            if (neutral == null) {
+                feedback = "Waiting for orientation"
+                calibrate(now, countdown = false)
+                return
+            }
+        }
+        feedback = "Recentered"
     }
 
     fun calibrate(now: Long, countdown: Boolean = settings.countdown, complete: (GyroscopeSettings) -> Unit = {}) {
@@ -102,7 +160,7 @@ internal class GyroscopeProcessor(
         val elapsed = if (rotation == display && freshMotion(timestamp, time)) (time - timestamp) / 1e9 else 0.0
         if (elapsed == 0.0) {
             clearOutput()
-            if (timestamp > 0) enabled = settings.activation == GyroEnable.ALWAYS
+            if (timestamp > 0) enabled = activation == GyroEnable.ALWAYS
             calibration?.resetMeasurement()
         }
         timestamp = time
@@ -119,13 +177,17 @@ internal class GyroscopeProcessor(
             val orientation = settings.source == MotionSource.ORIENTATION
             val centered = if (orientation) axisValue - axis.offset else axisValue
             val fraction = centered / (if (orientation) axis.range else axis.rate) * (if (axis.inverted) -1 else 1)
-            val magnitude = ((abs(fraction) - axis.deadZone) / (1 - axis.deadZone)).coerceAtLeast(0.0)
+            val dead = if (orientation) maxOf(axis.deadZone, (settings.minimumDegrees / axis.range).coerceAtMost(.95))
+                else axis.deadZone
+            val gate = if (orientation || !enabled || !axis.enabled) 1.0 else
+                gates[index].fraction(centered, elapsed, settings.minimumDegrees, axis.rate * dead)
+            val magnitude = ((abs(fraction) - dead) / (1 - dead)).coerceAtLeast(0.0)
             val shaped = when (axis.curve) {
                 GyroCurve.LINEAR -> magnitude
                 GyroCurve.QUADRATIC -> magnitude * magnitude
                 GyroCurve.CUBIC -> magnitude * magnitude * magnitude
             }
-            val target = if (axis.enabled && ready) (shaped * axis.sensitivity).coerceAtMost(axis.maximum) *
+            val target = if (enabled && axis.enabled && ready) gate * (shaped * axis.sensitivity).coerceAtMost(axis.maximum) *
                 (if (fraction < 0) -1 else 1) else 0.0
             val alpha = if (elapsed == 0.0 || axis.smoothingMs == 0.0) 1.0
                 else -expm1(-elapsed * 1000 / axis.smoothingMs)
@@ -187,7 +249,7 @@ internal class GyroscopeProcessor(
         if (!live && timestamp > 0) {
             clearOutput()
             raw.fill(0.0)
-            enabled = settings.activation == GyroEnable.ALWAYS
+            enabled = activation == GyroEnable.ALWAYS
         }
         calibration?.let {
             if (now > it.begin + 10_000_000_000L) {
@@ -209,7 +271,7 @@ internal class GyroscopeProcessor(
         timestamp = 0L
         raw.fill(0.0)
         relativePose = MotionQuaternion.IDENTITY
-        enabled = settings.activation == GyroEnable.ALWAYS
+        enabled = activation == GyroEnable.ALWAYS
         if (calibration != null) feedback = "Calibration interrupted"
         calibration = null
     }
@@ -219,6 +281,7 @@ internal class GyroscopeProcessor(
         sentActive = false
         reportedAt = 0
         filtered.fill(0.0)
+        gates.forEach { it.reset() }
         levels.fill(0.0)
         travel.fill(0.0)
     }

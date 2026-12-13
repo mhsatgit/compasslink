@@ -273,8 +273,10 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     private val haptics = profile.hybrid?.haptics ?: TouchHaptics.OFF
     var onPointerReleased: (String) -> Unit = {}
     var onGyroscopeStatus: (String) -> GyroscopeStatus = { GyroscopeStatus.UNAVAILABLE }
+    var onGyroMode: (String, ButtonActivation) -> Unit = { _, _ -> }
     private val touch = ControllerTouchEngine(density, send, mode, { feedback(haptics) }, onSwitch,
-        onLatch = { feedback(haptics) }, onPointerReleased = { onPointerReleased(it) })
+        onLatch = { feedback(haptics) }, onPointerReleased = { onPointerReleased(it) },
+        onGyroMode = { id, activation -> onGyroMode(id, activation) })
     private val hasMouseLook = profile.controls.any { it.style.visible &&
         (it.bindings[Slot.POINTER]?.supports(mode) == true || it.mouseDragIn(mode)) }
     private val switchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -311,7 +313,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
         invalidate()
     }
 
-    fun modeControls() = models.filter { it.style.visible && it.buttonActivationIn(mode) && it.settings.button.showModeSwitch }
+    fun modeControls() = models.filter { it.visibleInPlay && it.hasModeSwitch(mode) }
 
     fun activation(control: LayoutControl) = touch.activation(control)
 
@@ -338,7 +340,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
             }
             buildList<Pair<PhysicalControl, ControlBox>> {
                 for (item in physical) {
-                    if (!item.model.buttonActivationIn(mode) || !item.model.settings.button.showModeSwitch) continue
+                    if (!item.model.hasModeSwitch(mode)) continue
                     val neighbors = reserved.filterKeys { it !== item }.values.toList()
                     val bounds = area.modeSwitch(item.box, density, neighbors, map { it.second }) ?: continue
                     add(item to bounds)
@@ -440,9 +442,10 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     private fun accessibilityLabel(control: LayoutControl, modeSwitch: Boolean): String {
         val activation = if (touch.activation(control) == ButtonActivation.TOGGLE) "Toggle" else "Hold"
         if (modeSwitch) return "${control.displayName} activation mode, $activation"
+        gyroscopeStatus(control.id)?.let { return "${control.displayName}, ${it.title}, $activation" }
         if (touch.activation(control) == ButtonActivation.TOGGLE)
             return "${control.displayName}, ${if (touch.latched(control.id)) "latched" else "released"}"
-        return gyroscopeStatus(control.id)?.let { "${control.displayName}, ${it.title}" } ?: control.displayName
+        return control.displayName
     }
 
     private fun announceNode(id: Int, type: Int) {
@@ -529,7 +532,8 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                 isEnabled = acceptsInput
                 val toggle = touch.activation(control) == ButtonActivation.TOGGLE
                 isCheckable = switch != null || control.type == ControlType.TILT || toggle
-                isChecked = if (switch != null) toggle else touch.tiltEnabled(control.id) || touch.latched(control.id)
+                isChecked = if (switch != null) toggle else touch.tiltEnabled(control.id) || touch.latched(control.id) ||
+                    gyroscopeStatus(control.id) == GyroscopeStatus.ACTIVE
                 isFocusable = true
                 isAccessibilityFocused = accessibleFocus == id
                 isClickable = isEnabled && hasClickBinding(control)

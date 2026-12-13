@@ -181,9 +181,9 @@ class GyroscopeTest {
 
     @Test fun standalonePressAndTouchStayIndependentAndStaleGyrosReleaseOnlyThemselves() {
         val reports = mutableListOf<ControllerInput.Gyroscope>()
-        val control = newControl(ControlType.GYROSCOPE)
+        val control = newControl(ControlType.GYROSCOPE).copy(gyroscope = settings.copy(activation = GyroEnable.HOLD))
         val button = newControl(ControlType.BUTTON)
-        val hold = GyroscopeProcessor(control.id, settings.copy(activation = GyroEnable.HOLD), reports::add)
+        val hold = GyroscopeProcessor(control.id, requireNotNull(control.gyroscope), reports::add)
         val toggle = GyroscopeProcessor("toggle", settings.copy(activation = GyroEnable.TOGGLE), reports::add)
         val touchEvents = mutableListOf<ControllerInput>()
         val touch = ControllerTouchEngine(1.0, { event ->
@@ -251,5 +251,182 @@ class GyroscopeTest {
     private fun quaternion(degrees: Double): MotionQuaternion {
         val half = Math.toRadians(degrees) / 2
         return MotionQuaternion(sin(half), 0.0, 0.0, cos(half))
+    }
+
+    @Test fun mouseLookDefaultsAndThresholdRoundTripWithExistingLayouts() {
+        val control = newControl(ControlType.GYROSCOPE)
+        val look = requireNotNull(control.gyroscope)
+        assertEquals(MotionSource.GYROSCOPE, look.source)
+        assertEquals(GyroEnable.TOGGLE, look.activation)
+        assertEquals(listOf("Mouse up", "Mouse down", "Mouse left", "Mouse right"), look.routes.map { it.description })
+        assertFalse(look.axes.last().enabled)
+        assertEquals(1.5, look.minimumDegrees, 0.0)
+        val saved = look.copy(minimumDegrees = 3.25).encode()
+        assertEquals(3.25, GyroscopeSettings.decode(saved, emptySet()).minimumDegrees, 0.0)
+        assertThrows(IllegalArgumentException::class.java) {
+            GyroscopeSettings.decode(saved.put("minimumDegrees", -1), emptySet())
+        }
+        saved.remove("minimumDegrees")
+        assertEquals(look, GyroscopeSettings.decode(saved, emptySet()))
+    }
+
+    @Test fun signedRotationRejectsShakesAndRearmsAfterRest() {
+        val gate = GyroTravelGate()
+        fun sample(speed: Double) = gate.fraction(speed, .01, 1.5, 1.35)
+        repeat(100) { assertEquals(0.0, sample(if (it % 2 == 0) 110.0 else -110.0), 0.0) }
+        repeat(300) { assertEquals(0.0, sample(.7), 0.0) }
+        assertEquals(0.0, sample(100.0), 0.0)
+        assertEquals(.5, sample(100.0), 1e-8)
+        assertEquals(1.0, sample(-20.0), 0.0)
+        repeat(14) { sample(0.0) }
+        assertEquals(0.0, sample(-90.0), 0.0)
+        assertEquals(0.0, gate.fraction(180.0, .15, 1.5, 1.35), 0.0)
+        assertEquals(0.0, sample(70.0), 0.0)
+    }
+
+    @Test fun twoAxisTrackingIsDisplayRelativeAndIndependentOfRollAndSampleRate() {
+        fun measure(rotation: Int, interval: Int): Double {
+            val output = mutableListOf<ControllerInput.Gyroscope>()
+            val processor = GyroscopeProcessor("aim", GyroscopeSettings.mouseLook(), output::add)
+            processor.press(true)
+            processor.press(false)
+            for (ms in 0..700 step interval) {
+                val time = start + ms * 1_000_000L
+                val v = if (ms <= 500) rate(60.0, -30.0, 200.0) else rate(0.0, 0.0, 40.0)
+                processor.rate(v.display((4 - rotation) % 4), time, rotation)
+                processor.tick(time)
+            }
+            val sums = List(6) { d -> output.sumOf { it.travel[d] } }
+            assertTrue(sums[0] > .14 && sums[3] > .065)
+            for (i in listOf(1, 2, 4, 5)) assertEquals(0.0, sums[i], 0.0)
+            assertTrue(processor.levels.all { it == 0.0 })
+            return sums[0]
+        }
+        val reference = measure(0, 10)
+        for (display in 0..3) for (interval in listOf(5, 10, 20))
+            assertEquals(reference, measure(display, interval), .0002)
+    }
+
+    @Test fun orientationThresholdUsesTheRecenteredPose() {
+        val look = GyroscopeSettings.mouseLook().copy(source = MotionSource.ORIENTATION, minimumDegrees = 4.0)
+        val processor = GyroscopeProcessor("angle", look)
+        processor.press(true)
+        processor.orientation(quaternion(40.0), start, 0, 0)
+        processor.recenter(start)
+        processor.orientation(quaternion(43.9), start + 20_000_000, 0, 0)
+        assertEquals(0.0, processor.levels[0], 0.0)
+        processor.orientation(quaternion(49.0), start + 40_000_000, 0, 0)
+        assertTrue(processor.levels[0] > 0.0)
+        processor.recenter(start + 40_000_000)
+        assertTrue(processor.levels.all { it == 0.0 })
+    }
+
+    @Test fun gyroModeBadgeCancelsOutputAndSwitchesBetweenTapAndHold() {
+        val control = newControl(ControlType.GYROSCOPE)
+        val reports = mutableListOf<ControllerInput.Gyroscope>()
+        val processor = GyroscopeProcessor(control.id, requireNotNull(control.gyroscope), reports::add)
+        val touch = ControllerTouchEngine(1.0, { if (it is ControllerInput.Digital) processor.press(it.down) },
+            onGyroMode = { _, mode -> processor.changeMode(mode) })
+        val pt = LayoutPoint(80.0, 80.0)
+        val badge = LayoutPoint(138.0, 26.0)
+        val button = PhysicalControl(control, ControlBox(pt, 90.0, 76.0, 0.0))
+        touch.controls = listOf(button)
+        touch.modeSwitches = listOf(button to ControlBox(badge, 56.0, 36.0, 0.0))
+        fun tap(position: LayoutPoint, canceled: Boolean = false) {
+            touch.down(1, position, 0)
+            touch.up(1, position, 50, canceled)
+        }
+        processor.rate(rate(0.0, 0.0, 120.0), start, 0)
+        tap(pt, canceled = true)
+        assertEquals(GyroscopeStatus.INACTIVE, processor.status(start))
+        tap(pt)
+        assertEquals(GyroscopeStatus.ACTIVE, processor.status(start))
+        val now = start + 30_000_000
+        processor.rate(rate(100.0, 0.0, 100.0), now, 0)
+        processor.tick(now)
+        assertTrue(reports.last().travel[0] > 0.0)
+        processor.recenter(now)
+        assertEquals(ControllerInput.Gyroscope(control.id), reports.last())
+        processor.rate(rate(30.0, 10.0, 100.0), now + 10_000_000L, 0)
+        assertTrue(processor.levels.all { it == 0.0 })
+        tap(badge)
+        assertEquals(ButtonActivation.HOLD, touch.activation(control))
+        assertEquals(GyroscopeStatus.INACTIVE, processor.status(now + 10_000_000L))
+        touch.down(2, pt, 150)
+        assertEquals(GyroscopeStatus.ACTIVE, processor.status(now + 10_000_000L))
+        touch.up(2, pt, 175, false)
+        assertEquals(GyroscopeStatus.INACTIVE, processor.status(now + 10_000_000L))
+        tap(badge)
+        tap(pt)
+        tap(pt)
+        assertEquals(GyroscopeStatus.INACTIVE, processor.status(now + 10_000_000L))
+    }
+
+    @Test fun gyroTravelDrainsAtDisplayCadenceSeparatelyFromOtherContinuousInputs() {
+        val queue = ContinuousInput()
+        val output = mutableListOf<ControllerInput.Gyroscope>()
+        val gyro = GyroscopeProcessor("aim", GyroscopeSettings.mouseLook(), output::add)
+        gyro.press(true)
+        for (i in 0..60) {
+            val time = start + i * 16_666_667L
+            gyro.rate(rate(40.0, 0.0, 0.0), time, 0)
+            gyro.tick(time)
+        }
+        assertTrue(output.size in 57..62)
+        val axis = ControllerInput.Axis("stick", LayoutPoint(.5, .2))
+        queue.offer(axis)
+        queue.offer(output.last())
+        assertEquals(listOf(output.last()), queue.drainGyroscopes())
+        assertTrue(queue.drainGyroscopes().isEmpty())
+        assertEquals(listOf(axis), queue.drain())
+    }
+
+    @Test fun editHistoryPreservesMouseLookTuningAndTouchLayerThroughSaveAndReload() {
+        val codec = ProfileCodec(emptySet())
+        val aim = newControl(ControlType.GYROSCOPE)
+        val look = newControl(ControlType.TOUCH_LOOK)
+        val layout = DEFAULT_PROFILE.duplicate("Mouse look").copy(
+            controls = listOf(look, aim), hybrid = HybridSettings(hybrid = false),
+        )
+        val history = EditorHistory(layout)
+        val initial = requireNotNull(aim.gyroscope)
+        val changed = initial.copy(activation = GyroEnable.HOLD, minimumDegrees = 2.75,
+            axes = initial.axes.map { if (it.enabled) it.copy(sensitivity = 1.35, smoothingMs = 18.0) else it })
+        history.commit(layout.copy(controls = listOf(look, aim.copy(gyroscope = changed))))
+        history.undo()
+        assertEquals(layout, history.current)
+        history.redo()
+        val saved = codec.decode(codec.encode(history.current).toString().toByteArray())
+        assertEquals(look, saved.controls.first())
+        assertEquals(changed, saved.controls.last().gyroscope)
+        assertEquals(setOf(OutputMode.KEYBOARD), saved.gyroscopeOutputModes())
+        assertEquals(initial, newControl(ControlType.GYROSCOPE).gyroscope)
+    }
+
+    @Test fun heldGyroReleasesOnModeChangeAndNeverRestartsFromTheOldFinger() {
+        val settings = GyroscopeSettings.mouseLook().copy(activation = GyroEnable.HOLD)
+        val aim = newControl(ControlType.GYROSCOPE).copy(gyroscope = settings)
+        val output = mutableListOf<ControllerInput.Gyroscope>()
+        val processor = GyroscopeProcessor(aim.id, settings, output::add)
+        val engine = ControllerTouchEngine(1.0, { if (it is ControllerInput.Digital) processor.press(it.down) },
+            onGyroMode = { _, mode -> processor.changeMode(mode) })
+        val center = LayoutPoint(90.0, 100.0)
+        val badge = LayoutPoint(140.0, 33.0)
+        val button = PhysicalControl(aim, ControlBox(center, 110.0, 80.0, 0.0))
+        engine.controls = listOf(button)
+        engine.modeSwitches = listOf(button to ControlBox(badge, 56.0, 36.0, 0.0))
+        processor.rate(rate(0.0, 0.0, 0.0), start, 0)
+        engine.down(1, center, 0)
+        val now = start + 25_000_000L
+        processor.rate(rate(120.0, 0.0, 0.0), now, 0)
+        processor.tick(now)
+        assertTrue(output.last().travel[0] > 0.0)
+        engine.down(2, badge, 26)
+        engine.up(2, badge, 40, false)
+        assertEquals(ControllerInput.Gyroscope(aim.id), output.last())
+        engine.up(1, center, 60, false)
+        assertEquals(GyroscopeStatus.INACTIVE, processor.status(now))
+        assertEquals(ButtonActivation.TOGGLE, engine.activation(aim))
+        assertFalse(engine.active(aim.id))
     }
 }

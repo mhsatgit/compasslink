@@ -354,6 +354,50 @@ function universalProfile() {
   };
 }
 
+test("mouse look turns pitch and yaw into signed mouse movement and ignores roll", async (t) => {
+  const { phone, state, engine } = await setup(t);
+  const client = await phone(5);
+  await client.request("start", 0, { token, outputMode: "hybrid" });
+  const profile = universalProfile();
+  const pointer = (target, sign) => ({
+    binding: { type: "POINTER", target },
+    sign,
+  });
+  const gyro = profile.gyroscopes[1];
+  profile.gyroscopes = [gyro];
+  for (const [i, target] of ["Y", "X", null].entries()) {
+    gyro.axes[i].positive = target ? [pointer(target, -1)] : [];
+    gyro.axes[i].negative = target ? [pointer(target, 1)] : [];
+  }
+  const { revision } = await client.request("profile", 1, { profile });
+  for (let i = 0; i < 6; i++) {
+    // Stay within the receiver's per-control update budget even on fast loopback.
+    if (i) await new Promise((resolve) => setTimeout(resolve, 17));
+    const levels = [0, 0, 0];
+    const travel = Array(6).fill(0);
+    levels[Math.floor(i / 2)] = i % 2 === 0 ? 0.5 : -0.5;
+    travel[i] = 0.01;
+    client.send("motion", i + 2, {
+      revision,
+      control: gyro.id,
+      active: true,
+      levels,
+      travel,
+    });
+    await waitForState(
+      state,
+      (c) =>
+        c.gyroscopes[0].last?.levels[Math.floor(i / 2)] ===
+        levels[Math.floor(i / 2)],
+    );
+  }
+  assert.deepEqual(
+    engine.commands.filter((command) => command.startsWith("move ")),
+    ["move 0 -12", "move 0 12", "move -12 0", "move 12 0"],
+  );
+  client.socket.end();
+});
+
 test("changing gyro direction releases the old modifier before pressing a new key and keeps shared keys down", async (t) => {
   const { phone, state, engine } = await setup(t);
   const client = await phone(5);

@@ -254,7 +254,8 @@ if ($Gyroscope -or $VerifyPreview) {
     if ($Gyroscope) {
         Tap 'Input bindings'
         Tap 'Axis mappings'
-        Tap "Pitch $dot 0 mappings"
+        $pitchDefault = "Pitch $dot + Mouse up   $([char]0x2212) Mouse down"
+        Tap $pitchDefault
         Tap 'Positive direction'
         Tap 'Add mapping'
         Tap 'Mouse movement'
@@ -262,34 +263,39 @@ if ($Gyroscope -or $VerifyPreview) {
         Tap 'Cancel'
         [void](Find-Action 'Motion output')
         Back
-        [void](Find-Action 'Unassigned')
+        [void](Find-Action 'Mouse up')
         Tap 'Add mapping'
         Tap 'Mouse movement'
         Tap 'X'
         Tap 'Apply'
-        [void](Find-Action "Mouse movement $dot X $dot +")
+        [void](Find-Action 'Mouse right')
         Back
         Back
-        [void](Find-Action "Pitch $dot 1 mapping")
+        [void](Find-Action "Pitch $dot 3 mappings")
         Back
         Back
         Tap 'Undo and redo'
         Tap 'Undo'
         Tap 'Input bindings'
         Tap 'Axis mappings'
-        [void](Find-Action "Pitch $dot 0 mappings")
+        [void](Find-Action $pitchDefault)
         Back
         Back
         Tap 'Undo and redo'
         Tap 'Redo'
         Tap 'Input bindings'
         Tap 'Axis mappings'
-        [void](Find-Action "Pitch $dot 1 mapping")
+        [void](Find-Action "Pitch $dot 3 mappings")
         Back
         Back
         Write-Output 'Passed gyroscope add, nested axis navigation, Cancel, Apply, undo and redo.'
     }
     if ($VerifyPreview) {
+        Tap 'Input bindings'
+        Tap 'Input sensor'
+        Tap 'Raw gyroscope'
+        Tap 'Orientation / tilt'
+        Tap 'Apply'
         Tap 'Input bindings'
         Tap 'Calibration and live preview'
         Reveal-Action 'Set neutral'

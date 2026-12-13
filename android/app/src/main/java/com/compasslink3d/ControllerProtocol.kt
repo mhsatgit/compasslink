@@ -161,6 +161,10 @@ internal class ContinuousInput {
     }
 
     @Synchronized
+    fun drainGyroscopes(): List<ControllerInput.Gyroscope> =
+        if (gyroscopes.isEmpty()) emptyList() else gyroscopes.values.toList().also { gyroscopes.clear() }
+
+    @Synchronized
     fun drain(): List<ControllerInput> = buildList {
         addAll(gyroscopes.values)
         gyroscopes.clear()

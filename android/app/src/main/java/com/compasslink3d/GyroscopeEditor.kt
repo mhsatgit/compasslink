@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.View
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -26,13 +27,63 @@ internal class GyroscopeEditor(
     }
 
     private fun properties() = menu(name, "Gyroscope control", listOf(
-        "General · Position and size" to geometry,
+        "Motion threshold and smoothing" to ::response,
         "Activation behavior" to ::activation,
+        "General · Position and size" to geometry,
         "Input sensor" to ::sensor,
         "Axis mappings" to ::axes,
         "Calibration and live preview" to ::calibration,
         "Appearance" to appearance,
     ))
+
+    private fun response() {
+        val original = read()
+        val form = ControllerForm(context, ::properties)
+        val rate = original.source == MotionSource.GYROSCOPE
+        form.note(if (rate) "Rotate past the threshold to start moving. After a brief stop, small hand movements are ignored again."
+            else "Tilting inside this angle around neutral sends no input. The larger of this and each axis dead zone applies.")
+        fun slider(label: String, initial: Double, steps: Int, scale: Double, unit: String, start: Int = 0): () -> Double {
+            var value = initial
+            val caption = context.hint("")
+            fun show() {
+                caption.text = "$label · " + String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.') + unit
+            }
+            show()
+            val slider = SeekBar(context).apply {
+                id = View.generateViewId()
+                max = steps - start
+                progress = (initial * scale).roundToInt() - start
+                minimumHeight = context.px(48)
+                contentDescription = label
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar, position: Int, user: Boolean) {
+                        value = (position + start) / scale
+                        show()
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                })
+            }
+            caption.labelFor = slider.id
+            form.content(caption)
+            form.content(slider)
+            return { value }
+        }
+        val threshold = slider("Minimum rotation", original.minimumDegrees, 120, 4.0, "°")
+        val first = original.axes.firstOrNull { it.enabled } ?: original.axes.first()
+        form.note("Changing sensitivity or smoothing here adjusts all enabled axes. Use Axis mappings to tune them separately.")
+        val gain = slider("Sensitivity", first.sensitivity, 160, 20.0, "×", 1)
+        val smooth = slider("Smoothing", first.smoothingMs, 100, 1.0, " ms")
+        form.note("Start with 1.5° and 14 ms for mouse look. Tap Recenter in Play to reset tracking. Long-press it while still to calibrate.")
+        form.show("Gyroscope response") {
+            commit(original.copy(minimumDegrees = threshold(), axes = original.axes.map { axis ->
+                if (!axis.enabled) axis else axis.copy(
+                    sensitivity = if (gain() == first.sensitivity) axis.sensitivity else gain(),
+                    smoothingMs = if (smooth() == first.smoothingMs) axis.smoothingMs else smooth(),
+                )
+            }))
+        }
+    }
 
     private fun activation() {
         val previous = read()
@@ -47,6 +98,7 @@ internal class GyroscopeEditor(
         val indicator = form.whenVisible({ mode() == GyroEnable.ALWAYS }) {
             form.flag("Show status indicator in Play Mode", previous.showIndicator)
         }
+        form.note("Hold works while pressed. Toggle switches on or off with a tap. In Play, tap the mode badge to switch between them.")
         form.show("Activation behavior") { commit(previous.copy(activation = mode(), showIndicator = indicator.isChecked)) }
     }
 
@@ -66,7 +118,13 @@ internal class GyroscopeEditor(
     private fun axes() = menu("Axis mappings", "Map each direction independently.", GYRO_AXES.indices.map { index ->
         val axis = read().axes[index]
         val count = axis.positive.size + axis.negative.size
-        val description = if (!axis.enabled) "Disabled" else if (count == 1) "1 mapping" else "$count mappings"
+        val description = when {
+            !axis.enabled -> "Disabled"
+            axis.positive.size == 1 && axis.negative.size == 1 ->
+                "+ ${axis.positive.first().description}   − ${axis.negative.first().description}"
+            count == 1 -> "1 mapping"
+            else -> "$count mappings"
+        }
         "${axisName(index)} · $description" to { axis(index) }
     }, ::properties)
 
@@ -93,8 +151,8 @@ internal class GyroscopeEditor(
         val curve = form.choice("Response curve", GyroCurve.entries, previous.curve) {
             it.name.lowercase().replaceFirstChar(Char::uppercase)
         }
-        val engage = form.number("Activation threshold (%)", previous.engage * 100)
-        val release = form.number("Release threshold (%)", previous.release * 100)
+        val engage = form.number("Key or button activation (%)", previous.engage * 100)
+        val release = form.number("Key or button release (%)", previous.release * 100)
         form.show("${axisName(index)} tuning") {
             val start = engage.readNumber(1.0, 100.0)
             val end = release.readNumber(0.0, 100.0)
