@@ -17,15 +17,20 @@ internal sealed partial class MainWindow
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
         };
         var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(Label("Capture a binding", 22, true));
         panel.Children.Add(Detail("Open binding capture in the Android controller editor. Enter the eight-character capture code shown on the phone."));
         var label = Detail("Android binding capture code");
         panel.Children.Add(label);
-        var code = new TextBox { MaxLength = 8, CharacterCasing = CharacterCasing.Upper };
+        var code = new TextBox
+        {
+            MaxLength = 8, CharacterCasing = CharacterCasing.Upper, FontSize = 24,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"), TextAlignment = TextAlignment.Center
+        };
         AutomationProperties.SetLabeledBy(code, label);
         panel.Children.Add(code);
         var feedback = Detail();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        var target = new Border
+        var target = new Surface
         {
             Focusable = true, Visibility = Visibility.Collapsed,
             Background = Brush("Panel"), BorderBrush = Brush("Accent"), BorderThickness = new Thickness(2),

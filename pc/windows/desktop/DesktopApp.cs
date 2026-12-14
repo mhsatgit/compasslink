@@ -7,6 +7,9 @@ internal static class DesktopApp
 {
     internal const string Instance = @"Local\CompassLink.Desktop";
 
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
     [STAThread]
     public static void Main()
     {
@@ -23,8 +26,23 @@ internal static class DesktopApp
         {
             Source = new Uri("/CompassLink;component/Theme.xaml", UriKind.Relative)
         });
+        if (!SystemParameters.HighContrast)
+        {
+            // Retain native window controls, snap layouts and resizing.
+            EventManager.RegisterClassHandler(typeof(Window), Window.LoadedEvent, new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is not Window window || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) return;
+                int dark = 1;
+                DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(window).Handle, 20, ref dark, sizeof(int));
+            }));
+        }
         if (SystemParameters.HighContrast)
         {
+            app.Resources["Rail"] = SystemColors.WindowBrush;
+            app.Resources["Selected"] = SystemColors.WindowBrush;
+            app.Resources["SelectedLine"] = SystemColors.HighlightBrush;
+            app.Resources["Primary"] = SystemColors.HighlightBrush;
+            app.Resources["Outline"] = SystemColors.WindowTextBrush;
             app.Resources["Canvas"] = SystemColors.WindowBrush;
             app.Resources["Panel"] = SystemColors.WindowBrush;
             app.Resources["Input"] = SystemColors.ControlBrush;

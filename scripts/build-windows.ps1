@@ -114,7 +114,9 @@ try {
     $releaseLicenses = Join-Path $release 'LICENSES'
     [void][IO.Directory]::CreateDirectory($releaseLicenses)
     Get-ChildItem -LiteralPath $notices -File | Copy-Item -Destination $releaseLicenses -Force
-    Copy-Item -LiteralPath (Join-Path $root 'docs/RELEASE-NOTES.md'), (Join-Path $root 'docs/phase-3-native-verification.md') -Destination $release
+    Copy-Item -LiteralPath (Join-Path $root 'docs/RELEASE-NOTES.md') -Destination $release
+    # Keep the filename linked by the packaged release notes.
+    Copy-Item -LiteralPath (Join-Path $root 'docs/native-windows-verification.md') -Destination (Join-Path $release 'phase-3-native-verification.md')
     Write-Output "Offline Windows installer: $artifact"
 } finally {
     if (Test-Path -LiteralPath $stage) {

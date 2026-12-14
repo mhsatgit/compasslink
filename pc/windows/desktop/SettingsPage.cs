@@ -18,9 +18,11 @@ internal sealed partial class MainWindow
 
     private Action BuildSettings(Panel panel)
     {
-        var network = Section(panel, "Network and discovery");
+        var columns = new SplitPanel(panel, 1, 655);
+        var network = Section(columns.Left, "Network and discovery", "Network");
         var summary = Detail();
         network.Children.Add(summary);
+        network.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 10, 0, 10), Background = Brush("Line") });
         var enabled = new CheckBox { Content = "Allow secure phone connections" };
         network.Children.Add(enabled);
         network.Children.Add(Detail("Choose the adapters CompassLink can use. Leave all clear to use private IPv4 addresses automatically."));
@@ -33,9 +35,10 @@ internal sealed partial class MainWindow
             enabled = enabled.IsChecked == true,
             interfaces = checks.Where(check => check.IsChecked == true).Select(check => (string)check.Content).ToArray()
         }), true));
-        network.Children.Add(methods);
+        var connections = Section(columns.Left, "Connection methods", "Devices");
+        connections.Children.Add(methods);
 
-        var driver = Section(panel, "Virtual USB input");
+        var driver = Section(columns.Right, "Virtual USB input", "Usb");
         var usbStatus = Detail();
         driver.Children.Add(usbStatus);
         driver.Children.Add(Detail("HIDMaestro 2.3.0 uses the signed usbip-win2 host controller by Vadym Hrynchyshyn. Enable virtual USB to play with Xbox or USB HID keyboard and mouse profiles."));
@@ -43,7 +46,7 @@ internal sealed partial class MainWindow
             ActionButton("Verify driver", () => _ = VerifyDriver(false)),
             ActionButton("Repair driver", () => _ = VerifyDriver(true)));
 
-        var info = Section(panel, "Installation and troubleshooting");
+        var info = Section(columns.Right, "Installation and help", "Help");
         info.Children.Add(Detail($"CompassLink {GetType().Assembly.GetName().Version?.ToString(3)}   ·   Windows x64\nInstalled at {AppContext.BaseDirectory}"));
         info.Children.Add(Detail("Use the same Wi-Fi, hotspot or USB tethering network as the phone. " +
             "On a trusted network, set the Windows network profile to Private if the system firewall blocks pairing."));
@@ -221,6 +224,8 @@ internal sealed partial class MainWindow
         };
         var field = new TextBox
         {
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 13,
+            Margin = new Thickness(14), Padding = new Thickness(12),
             Text = content, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };

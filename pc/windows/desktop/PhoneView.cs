@@ -10,44 +10,35 @@ namespace CompassLink;
 internal sealed class PhoneView : Grid
 {
     private readonly QuaternionRotation3D rotation = new(Quaternion.Identity);
-    private readonly AxisAngleRotation3D yaw = new(new Vector3D(0, 1, 0), -20);
-    private readonly AxisAngleRotation3D pitch = new(new Vector3D(1, 0, 0), -16);
+    private readonly QuaternionRotation3D reference = new(Quaternion.Identity);
+    private readonly AxisAngleRotation3D yaw = new(new Vector3D(0, 1, 0), -24);
+    private readonly OrthographicCamera camera = new(new Point3D(0, 0, 6), new Vector3D(0, 0, -1),
+        new Vector3D(0, 1, 0), 3.1);
+    private readonly AxisAngleRotation3D pitch = new(new Vector3D(1, 0, 0), 65);
     private Point previous;
 
     internal PhoneView()
     {
-        Height = 260;
-        Background = new SolidColorBrush(Color.FromRgb(23, 23, 29));
+        Height = 340;
+        Background = Brushes.Transparent;
         ClipToBounds = true;
         Focusable = true;
         Cursor = Cursors.Hand;
         AutomationProperties.SetName(this, "3D phone preview. Drag or use arrow keys to orbit. Home resets.");
-        var viewport = new Viewport3D
-        {
-            Camera = new PerspectiveCamera(new Point3D(0, 0.6, 5.9), new Vector3D(0, -0.55, -5.9), new Vector3D(0, 1, 0), 39)
-        };
-
-        var handset = new Model3DGroup { Transform = new RotateTransform3D(rotation) };
-        handset.Children.Add(Box(0, 0, 0, 1.2, 2.36, 0.17, "#A09CB1"));
-        handset.Children.Add(Box(0, 0, 0.091, 1.145, 2.305, 0.025, "#232331"));
-        handset.Children.Add(Box(0, 0.005, 0.107, 1.05, 2.12, 0.014, "#733343"));
-        handset.Children.Add(Box(0, 0.15, 0.116, 0.84, 0.015, 0.009, "#E86D86"));
-        handset.Children.Add(Box(0, 0.15, 0.116, 0.015, 0.84, 0.009, "#E86D86"));
-        handset.Children.Add(Box(0, 0.15, 0.12, 0.15, 0.15, 0.009, "#FCC7D0"));
-        handset.Children.Add(Box(0, 0.99, 0.118, 0.25, 0.03, 0.012, "#211A24"));
-        handset.Children.Add(Box(-0.37, 0.89, -0.101, 0.24, 0.24, 0.055, "#292834"));
-        handset.Children.Add(Box(-0.37, 0.89, -0.137, 0.13, 0.13, 0.028, "#44455D"));
-
-        var natural = new Model3DGroup { Transform = new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1, 0, 0), -90)) };
-        natural.Children.Add(handset);
-        var orbit = new Transform3DGroup();
-        orbit.Children.Add(new RotateTransform3D(yaw));
-        orbit.Children.Add(new RotateTransform3D(pitch));
-        var view = new Model3DGroup { Transform = orbit };
-        view.Children.Add(natural);
+        var viewport = new Viewport3D { Camera = camera, IsHitTestVisible = false };
+        var pose = new Transform3DGroup();
+        pose.Children.Add(new RotateTransform3D(rotation));
+        pose.Children.Add(new RotateTransform3D(reference));
+        // Android Z points out of the display. Align it with world up before applying the camera orbit.
+        pose.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(1, 0, 0), -90)));
+        pose.Children.Add(new RotateTransform3D(pitch));
+        pose.Children.Add(new RotateTransform3D(yaw));
+        var view = new Model3DGroup { Transform = pose };
+        view.Children.Add(Handset.Model);
         var scene = new Model3DGroup();
-        scene.Children.Add(new AmbientLight(Color.FromRgb(178, 168, 188)));
-        scene.Children.Add(new DirectionalLight(Colors.White, new Vector3D(-0.7, -0.9, -1.3)));
+        scene.Children.Add(new AmbientLight(Color.FromRgb(145, 145, 149)));
+        scene.Children.Add(new DirectionalLight(Colors.White, new Vector3D(-.5, -.85, -1.35)));
+        scene.Children.Add(new DirectionalLight(Color.FromRgb(155, 155, 164), new Vector3D(.8, .25, .6)));
         scene.Children.Add(view);
         viewport.Children.Add(new ModelVisual3D { Content = scene });
         Children.Add(viewport);
@@ -88,34 +79,60 @@ internal sealed class PhoneView : Grid
         rotation.Quaternion = new Quaternion(orientation[0], orientation[1], orientation[2], orientation[3]);
     }
 
-    internal void Reset() { yaw.Angle = -20; pitch.Angle = -16; }
+    internal void Reset()
+    {
+        reference.Quaternion = Quaternion.Identity;
+        yaw.Angle = -24;
+        pitch.Angle = 65;
+    }
+
+    internal void FaceCamera()
+    {
+        var current = rotation.Quaternion;
+        current.Invert();
+        reference.Quaternion = current;
+        yaw.Angle = 0;
+        pitch.Angle = 90;
+    }
 
     private void Orbit(double horizontal, double vertical)
     {
         yaw.Angle = (yaw.Angle + horizontal) % 360;
-        pitch.Angle = Math.Clamp(pitch.Angle + vertical, -85, 85);
+        pitch.Angle = (pitch.Angle + vertical) % 360;
     }
 
-    private static GeometryModel3D Box(double x, double y, double z, double width, double height, double depth, string hex)
+    protected override void OnRenderSizeChanged(SizeChangedInfo info)
     {
-        double left = x - width / 2, right = x + width / 2;
-        double bottom = y - height / 2, top = y + height / 2;
-        double back = z - depth / 2, front = z + depth / 2;
-        var mesh = new MeshGeometry3D();
-        Point3D a = new(left, bottom, front), b = new(right, bottom, front), c = new(right, top, front), d = new(left, top, front);
-        Point3D e = new(left, bottom, back), f = new(right, bottom, back), g = new(right, top, back), h = new(left, top, back);
-        Add(a, b, c, d); Add(f, e, h, g); Add(b, f, g, c);
-        Add(e, a, d, h); Add(d, c, g, h); Add(e, f, b, a);
-        mesh.Freeze();
-        var material = new DiffuseMaterial(new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)));
-        material.Freeze();
-        return new GeometryModel3D(mesh, material);
+        base.OnRenderSizeChanged(info);
+        // WPF cameras specify horizontal width. Fit the handset's bounding sphere on both axes.
+        camera.Width = 3.12 * Math.Max(1, ActualWidth / Math.Max(1, ActualHeight));
+    }
 
-        void Add(Point3D first, Point3D second, Point3D third, Point3D fourth)
+    protected override void OnRender(DrawingContext dc)
+    {
+        base.OnRender(dc);
+        double cx = ActualWidth / 2, cy = ActualHeight / 2;
+        double radius = Math.Min(cx, cy) * .9;
+        if (radius < 1) return;
+        var thin = new Pen((Brush)FindResource("Line"), 1);
+        var edge = new Pen((Brush)FindResource("Outline"), 1);
+        var accent = new Pen((Brush)FindResource("Accent"), 2);
+        dc.PushTransform(new TranslateTransform(cx, cy));
+        if (!SystemParameters.HighContrast)
+            dc.DrawRectangle(new RadialGradientBrush(Color.FromArgb(66, 215, 43, 35), Colors.Transparent),
+                null, new Rect(-cx, -cy, 2 * cx, 2 * cy));
+        for (int i = -((int)cx / 20); i <= cx / 20; i++)
+            for (int j = -((int)cy / 20); j <= cy / 20; j++)
+                dc.DrawEllipse(thin.Brush, null, new Point(i * 20, j * 20), 1, 1);
+        dc.DrawEllipse(null, thin, new Point(), radius, radius);
+        dc.DrawEllipse(null, thin, new Point(), radius * .73, radius * .73);
+        for (int i = 0; i < 120; i++)
         {
-            int index = mesh.Positions.Count;
-            foreach (var point in new[] { first, second, third, fourth }) mesh.Positions.Add(point);
-            foreach (int offset in new[] { 0, 1, 2, 0, 2, 3 }) mesh.TriangleIndices.Add(index + offset);
+            dc.PushTransform(new RotateTransform(i * 3));
+            dc.DrawLine(i % 30 == 0 ? accent : edge, new Point(0, -radius),
+                new Point(0, -radius + (i % 10 == 0 ? 10 : 4)));
+            dc.Pop();
         }
+        dc.Pop();
     }
 }

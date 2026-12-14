@@ -28,41 +28,50 @@ internal sealed partial class MainWindow
 
     private Action BuildDevices(Panel panel)
     {
-        var identity = Section(panel, "Receiver identity");
-        var name = Detail();
+        var columns = new SplitPanel(panel, .94);
+        var identity = Section(columns.Right, "This PC", "Devices");
+        var name = Label("", 17, true);
+        var identifier = Detail();
         var phone = Detail();
         identity.Children.Add(name);
         identity.Children.Add(phone);
+        identity.Children.Add(identifier);
 
-        var pairing = Section(panel, "Pair a phone");
-        pairing.Children.Add(Detail("In CompassLink on Android, open Connect and choose Scan QR or Enter pairing code."));
+        var pairing = Section(columns.Left, "Pair a phone", "Scan");
+        pairing.Children.Add(Detail("On Android, open Connect and choose Scan QR code or Enter pairing code."));
         var invite = new StackPanel();
         pairing.Children.Add(invite);
-        var qr = new Image { Width = 236, Height = 236, MaxWidth = 236, HorizontalAlignment = HorizontalAlignment.Left };
+        var qr = new Image
+        {
+            MaxWidth = 240, MaxHeight = 240, Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 6)
+        };
         AutomationProperties.SetName(qr, "CompassLink pairing QR code");
         RenderOptions.SetBitmapScalingMode(qr, BitmapScalingMode.NearestNeighbor);
         invite.Children.Add(qr);
         var code = Label("", 25, true);
         code.FontFamily = new FontFamily("Consolas");
+        code.HorizontalAlignment = HorizontalAlignment.Center;
         invite.Children.Add(code);
         var expiry = Detail();
+        expiry.HorizontalAlignment = HorizontalAlignment.Center;
         invite.Children.Add(expiry);
-        var pair = ActionButton("Pair new phone", () => _ = Pair(), true);
+        var pair = ActionButton("Pair new phone", () => _ = Pair(), true, "Plus");
         var cancel = ActionButton("Cancel pairing", () => _ = Command("cancel", success: _ => invitation = null));
         Actions(pairing, pair, cancel);
 
-        var known = Section(panel, "Paired phones");
+        var known = Section(columns.Left, "Paired phones", "Phone");
         var list = new StackPanel();
         known.Children.Add(list);
 
-        var diagnostics = Section(panel, "Connection and discovery");
+        var diagnostics = Section(columns.Right, "Connection and discovery", "Network");
         var detail = Detail();
         diagnostics.Children.Add(detail);
         string listKey = "";
         return () =>
         {
-            name.Text = devices.Get("name").Text("Receiver starting") +
-                (devices.Get("id").Exists() ? "\nReceiver ID   " + devices.Get("id").Text() : "");
+            name.Text = devices.Get("name").Text("Receiver starting");
+            identifier.Text = devices.Get("id").Exists() ? "Receiver ID   " + devices.Get("id").Text() : "";
             phone.Text = Connection;
             var current = invitation;
             if (current is not null && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= current.ExpiresAt)
@@ -89,7 +98,9 @@ internal sealed partial class MainWindow
                 {
                     string id = device.Get("id").Text();
                     string label = device.Get("name").Text();
-                    list.Children.Add(Label(label, 15, true));
+                    if (list.Children.Count > 0)
+                        list.Children.Add(new Border { Height = 1, Background = Brush("Line"), Margin = new Thickness(0, 14, 0, 14) });
+                    list.Children.Add(Label(label, 16, true));
                     list.Children.Add(Detail(id == activeId ? "Connected" :
                         $"Last connection   {Timestamp(device.Get("lastConnected"), "Never")}"));
                     var rename = ActionButton("Rename", () => Rename(id, label));
@@ -143,6 +154,7 @@ internal sealed partial class MainWindow
             Background = Brush("Canvas"), Foreground = Brush("Ink"), ShowInTaskbar = false
         };
         var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(Label("Rename phone", 21, true));
         var label = Detail("Phone name");
         panel.Children.Add(label);
         var field = new TextBox { Text = name, MaxLength = 63 };

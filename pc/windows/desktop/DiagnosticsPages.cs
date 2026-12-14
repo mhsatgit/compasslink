@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace CompassLink;
 
@@ -8,16 +10,43 @@ internal sealed partial class MainWindow
 {
     private Action BuildMotion(Panel panel)
     {
-        var view = Section(panel, "Phone orientation");
+        var row = new SplitPanel(panel, 1.49, 630);
+        var view = Section(row.Left, "Phone orientation", "Phone");
         var model = new PhoneView();
         view.Children.Add(model);
-        Actions(view, ActionButton("Reset view", model.Reset));
-        var angles = Detail();
-        var sample = Detail();
-        view.Children.Add(angles);
-        view.Children.Add(sample);
+        view.SizeChanged += (_, _) => model.Height = Math.Clamp(view.ActualWidth * .80, 268, 414);
+        var camera = ActionButton("Face camera", model.FaceCamera);
+        camera.ToolTip = "Show the front at the current pose. This changes only the preview.";
+        var reset = ActionButton("Reset view", model.Reset, icon: "Refresh");
+        reset.ToolTip = "Restore the default camera angle (Home)";
+        reset.Padding = camera.Padding = new Thickness(10, 8, 10, 8);
+        camera.Margin = new Thickness(0, 0, 0, 8);
+        Actions(view, reset, camera).HorizontalAlignment = HorizontalAlignment.Center;
+        var hint = Detail("Drag or use the arrow keys to rotate the view.");
+        hint.TextAlignment = TextAlignment.Center;
+        view.Children.Add(hint);
 
-        var sensors = Section(panel, "Motion sensors and calibration");
+        var orientation = Section(row.Right, "Rotation angles", "Motion");
+        var pitch = new AxisReadout(orientation, "Pitch");
+        var yaw = new AxisReadout(orientation, "Yaw");
+        var roll = new AxisReadout(orientation, "Roll");
+        var bearing = Detail();
+        bearing.Margin = new Thickness(0, 14, 0, 0);
+        orientation.Children.Add(bearing);
+
+        var stream = Section(row.Right, "Sensor stream", "Network");
+        var state = Label("", 16, true);
+        stream.Children.Add(state);
+        var rateText = Label("", 18, true);
+        var sampleText = Label("", 18, true);
+        Metrics(stream, "Sample rate", rateText, "Samples", sampleText);
+        var source = Detail();
+        stream.Children.Add(source);
+        var quaternion = Detail();
+        quaternion.FontFamily = new FontFamily("Consolas");
+        stream.Children.Add(quaternion);
+
+        var sensors = Section(panel, "Sensors and calibration", "Settings");
         var health = Detail();
         var diagnostics = Detail();
         sensors.Children.Add(health);
@@ -33,8 +62,19 @@ internal sealed partial class MainWindow
             var motion = telemetry.Get("motion");
             bool fresh = last.Exists() && !telemetry.Get("stale").On();
             var q = last.Get("q").Items().Select(item => item.Number()).ToArray();
-            if (fresh) model.Update(q);
-            angles.Text = fresh ? $"{Angles(q)}\nQuaternion  {Vector(last.Get("q"), 4)}" : "Waiting for live orientation";
+            // Reopening Motion after streaming stops should still show the last recorded pose.
+            if (last.Exists()) model.Update(q);
+            var pose = fresh ? ReadOrientation(q) : null;
+            pitch.Update(pose?.Pitch, 90);
+            yaw.Update(pose?.Yaw, 180);
+            roll.Update(pose?.Roll, 180);
+            bearing.Text = pose?.Yaw is double angle ? $"Heading   {(angle + 360) % 360:0.0}°" : "Heading   —";
+            state.Text = fresh ? "Live" : last.Exists() ? "Last known pose" : "Waiting for data";
+            state.Foreground = Brush(fresh ? "Accent" : "Ink");
+            source.Text = last.Exists() ? SensorName(last.Get("sensor").Text("Unknown sensor")) :
+                "Open Sensors on Android and tap Start streaming.";
+            quaternion.Text = fresh ? "Quaternion (x, y, z, w)\n" + Vector(last.Get("q"), 4) : "";
+            quaternion.Visibility = fresh ? Visibility.Visible : Visibility.Collapsed;
             long count = (long)(telemetry.Get("count").Exists() ? telemetry.Get("count").Number() : 0);
             double elapsed = measurement.Elapsed.TotalSeconds;
             if (!fresh || priorCount is null || count < priorCount.Value)
@@ -51,15 +91,16 @@ internal sealed partial class MainWindow
             }
             double phoneRate = Active.Get("sensorHz").Number();
             double displayedRate = double.IsFinite(phoneRate) ? phoneRate : rate;
-            sample.Text = $"Source   {last.Get("sensor").Text("—")}   ·   Samples   {count:N0}   ·   " +
-                (!fresh ? "Sensor stream is stale or disconnected" :
-                    double.IsFinite(displayedRate) ? $"{displayedRate:0.0} Hz" : "Measuring…");
+            string hz = double.IsFinite(displayedRate) ? $"{displayedRate:0.0} Hz" : "Measuring…";
+            rateText.Text = fresh ? hz : "—";
+            sampleText.Text = count.ToString("N0");
             if (!motion.Exists())
             {
                 health.Text = "Start a motion profile on Android to view calibration and mapping data.";
-                diagnostics.Text = "";
+                diagnostics.Visibility = Visibility.Collapsed;
                 return;
             }
+            diagnostics.Visibility = Visibility.Visible;
             double center = motion.Get("centerAgeMs").Number();
             health.Text = (double.IsFinite(center) ? $"Centered {center / 1000:0.0} s before last sample" :
                 "Awaiting calibration on Android") +
@@ -81,8 +122,8 @@ internal sealed partial class MainWindow
 
     private static string SensorName(string sensor) => sensor switch
     {
-        "gameRotation" => "Game rotation vector",
-        "rotation" => "Rotation vector",
+        "gameRotation" or "android.sensor.game_rotation_vector" => "Game rotation vector",
+        "rotation" or "android.sensor.rotation_vector" => "Rotation vector",
         "gyroscope" => "Gyroscope",
         "accelerometer" => "Accelerometer",
         _ => sensor
@@ -91,50 +132,95 @@ internal sealed partial class MainWindow
     private static string Vector(JsonElement node, int digits = 2) => node.Exists() ?
         string.Join(" / ", node.Items().Select(item => item.Number().ToString($"F{digits}"))) : "—";
 
-    private static string Angles(double[] q)
+    private sealed class AxisReadout
     {
-        if (q.Length != 4 || !q.All(double.IsFinite)) return "—";
+        private readonly TextBlock number = Label("—", 21, true);
+        private readonly LevelBar bar = new();
+
+        internal AxisReadout(Panel panel, string name)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 9, 0, 5) };
+            var label = Detail(name);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(label);
+            number.HorizontalAlignment = HorizontalAlignment.Right;
+            row.Children.Add(number);
+            panel.Children.Add(row);
+            panel.Children.Add(bar);
+        }
+
+        internal void Update(double? value, double range)
+        {
+            number.Text = value.HasValue ? $"{(Math.Abs(value.Value) < .05 ? 0 : value.Value):0.0}°" : "—";
+            bar.Set(value / range);
+        }
+    }
+
+    private static (double Pitch, double? Yaw, double Roll)? ReadOrientation(double[] q)
+    {
+        if (q.Length != 4 || !q.All(double.IsFinite)) return null;
         // Android SensorManager's rotation-vector pitch, azimuth and roll convention.
         double x = q[0], y = q[1], z = q[2], w = q[3];
         double r01 = 2 * (x * y - z * w), r11 = 1 - 2 * (x * x + z * z);
         double r20 = 2 * (x * z - y * w), r21 = 2 * (y * z + x * w), r22 = 1 - 2 * (x * x + y * y);
         const double degrees = 180 / Math.PI;
-        double signedHeading = Math.Atan2(r01, r11) * degrees;
-        string heading = r01 * r01 + r11 * r11 > 1e-10
-            ? $"{signedHeading:0.0}° / {(signedHeading + 360) % 360:0.0}°" : "undefined";
-        return $"Pitch   {Math.Asin(-Math.Clamp(r21, -1, 1)) * degrees:0.0}°   ·   " +
-            $"Yaw / heading   {heading}   ·   Roll   {Math.Atan2(-r20, r22) * degrees:0.0}°";
+        double? yaw = r01 * r01 + r11 * r11 > 1e-10 ? Math.Atan2(r01, r11) * degrees : null;
+        return (Math.Asin(-Math.Clamp(r21, -1, 1)) * degrees, yaw, Math.Atan2(-r20, r22) * degrees);
+    }
+
+    private static string Angles(double[] q)
+    {
+        if (ReadOrientation(q) is not { } a) return "—";
+        string heading = a.Yaw is double yaw ? $"{yaw:0.0}° / {(yaw + 360) % 360:0.0}°" : "undefined";
+        return $"Pitch   {a.Pitch:0.0}°   ·   Yaw / heading   {heading}   ·   Roll   {a.Roll:0.0}°";
     }
 
     private Action BuildController(Panel panel)
     {
-        var session = Section(panel, "Controller session");
-        var profile = Detail();
+        var session = Section(panel, "Controller session", "Controller");
+        var profile = Label("", 18, true);
+        var output = Detail();
         var status = Detail();
-        session.Children.Add(profile);
-        session.Children.Add(status);
-        Actions(session, ActionButton("Capture key or mouse button", ShowCapture, true),
+        var top = new SplitPanel(session, 1.55, 705);
+        top.Left.Children.Add(profile);
+        top.Left.Children.Add(output);
+        top.Left.Children.Add(status);
+        var counters = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+        var values = new List<TextBlock>();
+        foreach (string name in new[] { "Events", "Dropped", "Errors" })
+        {
+            var group = new StackPanel();
+            var value = Label("", 22, true);
+            var label = Detail(name);
+            group.Children.Add(label);
+            group.Children.Add(value);
+            counters.Children.Add(group);
+            values.Add(value);
+        }
+        top.Right.Children.Add(counters);
+        Actions(top.Left, ActionButton("Capture key or mouse button", ShowCapture, true),
             ActionButton("Release active inputs", () => _ = Command("release")));
 
-        var keyboard = Section(panel, "Keyboard and mouse");
+        var columns = new SplitPanel(panel);
+        var keyboard = Section(columns.Left, "Keyboard and mouse", "Keyboard");
         var input = Detail();
         var active = Detail();
         keyboard.Children.Add(input);
         keyboard.Children.Add(active);
 
-        var gamepad = Section(panel, "Virtual Xbox backend");
+        var gamepad = Section(columns.Right, "Virtual Xbox controller", "Controller");
         var backend = Detail();
         gamepad.Children.Add(backend);
-        var commanded = Section(panel, "Commanded Xbox state");
+        var commanded = Section(columns.Right, "Commanded Xbox state");
         var command = Detail();
         commanded.Children.Add(command);
-        var readback = Section(panel, "Windows XInput readback");
+        var readback = Section(columns.Right, "Windows XInput readback");
         var observed = Detail();
         readback.Children.Add(observed);
-        var gyro = Section(panel, "Gyroscope and motion output");
+        var gyro = Section(columns.Left, "Gyroscope and motion output", "Motion");
         var emitted = Detail();
         gyro.Children.Add(emitted);
-        var bindings = Section(panel, "Profile bindings");
+        var bindings = Section(columns.Left, "Profile bindings", "Settings");
         var controls = Detail();
         bindings.Children.Add(controls);
         return () =>
@@ -143,11 +229,17 @@ internal sealed partial class MainWindow
             var pad = c.Get("gamepad");
             var eventData = c.Get("lastEvent");
             var pointer = c.Get("pointer");
-            profile.Text = $"{c.Get("profile").Get("name").Text("No active profile")}   ·   " +
-                $"Output   {c.Get("outputMode").Text("Off")}   ·   " +
+            profile.Text = c.Get("profile").Get("name").Text("No active profile");
+            output.Text = $"Output   {c.Get("outputMode").Text("Off")}   ·   " +
                 (c.Get("synchronized").On() ? "Profile synchronized" : "Waiting for profile");
-            status.Text = c.Get("profileError").Text(c.Get("lastStop").Text("Open Play on the connected phone.")) +
-                $"\nEvents   {c.Get("events").Text("0")}   ·   Dropped   {c.Get("dropped").Text("0")}   ·   Engine errors   {c.Get("engineErrors").Text("0")}";
+            string issue = c.Get("profileError").Text(c.Get("lastStop").Text(
+                c.Get("synchronized").On() ? "" : "Open Play on the connected phone."));
+            status.Text = issue;
+            status.Visibility = issue.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            values[0].Text = c.Get("events").Text("0");
+            values[1].Text = c.Get("dropped").Text("0");
+            values[2].Text = c.Get("engineErrors").Text("0");
+            values[2].ToolTip = "Input engine errors";
             input.Text = c.Get("engineMessage").Text("Waiting for receiver") +
                 $"\nMost recent input   {eventData.Get("label").Text(eventData.Get("control").Text())} {eventData.Get("key").Text()} {eventData.Get("action").Text("—")}" +
                 $"\nMouse movement   {pointer.Get("dx").Text("—")} / {pointer.Get("dy").Text("—")} px   ·   Wheel   {pointer.Get("ticks").Text("—")}" +

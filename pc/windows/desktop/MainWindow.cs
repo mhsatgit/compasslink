@@ -33,8 +33,11 @@ internal sealed partial class MainWindow : Window
     {
         this.reopen = reopen;
         Title = "CompassLink";
-        Width = 980;
-        Height = 735;
+        Width = Math.Min(1160, SystemParameters.WorkArea.Width * .94);
+        Height = Math.Min(830, SystemParameters.WorkArea.Height * .94);
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         MinWidth = 380;
         MinHeight = 425;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -42,27 +45,7 @@ internal sealed partial class MainWindow : Window
         Foreground = Brush("Ink");
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 14;
-        var root = new DockPanel();
-        var header = new StackPanel { Margin = new Thickness(20, 14, 20, 2) };
-        var brand = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 10) };
-        brand.Children.Add(Label("CompassLink", 25, true));
-        header.Children.Add(brand);
-        var navigation = new WrapPanel();
-        foreach (var (name, index) in pages.Select((name, index) => (name, index)))
-        {
-            var button = ActionButton(name, () => ShowPage(index));
-            nav.Add(button);
-            navigation.Children.Add(button);
-        }
-        header.Children.Add(navigation);
-        status.Foreground = Brush("Muted");
-        status.Margin = new Thickness(0, 1, 0, 8);
-        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        header.Children.Add(status);
-        DockPanel.SetDock(header, Dock.Top);
-        root.Children.Add(header);
-        root.Children.Add(scroll);
-        Content = root;
+        Content = BuildShell();
         ShowPage(0);
 
         tick.Tick += async (_, _) => await Refresh();
@@ -74,85 +57,9 @@ internal sealed partial class MainWindow : Window
         };
     }
 
-    private static Brush Brush(string name) => (Brush)Application.Current.FindResource(name);
-
-    private static TextBlock Label(string text = "", double size = 14, bool bold = false) =>
-        new() { Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal };
-
-    private static TextBlock Detail(string text = "")
-    {
-        var label = Label(text);
-        label.Foreground = Brush("Muted");
-        label.Margin = new Thickness(0, 3, 0, 3);
-        return label;
-    }
-
-    private static Button ActionButton(string text, Action action, bool primary = false)
-    {
-        var button = new Button { Content = text };
-        if (primary)
-        {
-            button.Background = Brush("Accent");
-            button.Foreground = Brush("AccentInk");
-        }
-        button.Click += (_, _) => action();
-        return button;
-    }
-
-    private static WrapPanel Actions(Panel parent, params Button[] buttons)
-    {
-        var row = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-        foreach (var button in buttons) row.Children.Add(button);
-        parent.Children.Add(row);
-        return row;
-    }
-
-    private static StackPanel Section(Panel parent, string title)
-    {
-        var panel = new StackPanel();
-        var heading = Label(title, 17, true);
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
-        panel.Children.Add(heading);
-        var border = new Border
-        {
-            Child = panel, Background = Brush("Panel"), BorderBrush = Brush("Line"),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(15, 11, 15, 10), Margin = new Thickness(0, 0, 0, 12)
-        };
-        parent.Children.Add(border);
-        return panel;
-    }
-
-    private void ShowPage(int index)
-    {
-        page = index;
-        foreach (var (button, i) in nav.Select((button, i) => (button, i)))
-        {
-            button.Background = Brush(i == page ? "Accent" : "Input");
-            button.Foreground = Brush(i == page ? "AccentInk" : "Ink");
-            AutomationProperties.SetItemStatus(button, i == page ? "Current page" : "");
-        }
-        var panel = new StackPanel { Margin = new Thickness(20, 8, 20, 14), MaxWidth = 1040 };
-        var heading = Label(index == 1 ? "Devices & Pairing" : index == 3 ? "Controller Diagnostics" : pages[index], 28, true);
-        heading.Margin = new Thickness(0, 0, 0, 13);
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
-        panel.Children.Add(heading);
-        scroll.Content = panel;
-        scroll.ScrollToTop();
-        render = index switch
-        {
-            1 => BuildDevices(panel),
-            2 => BuildMotion(panel),
-            3 => BuildController(panel),
-            4 => BuildSettings(panel),
-            _ => BuildOverview(panel)
-        };
-        Render();
-    }
-
     private void Render()
     {
-        status.Text = receiverStatus;
+        RenderShell();
         render();
     }
 
@@ -317,35 +224,6 @@ internal sealed partial class MainWindow : Window
     };
     private string Connection => Active.Exists() ? $"{Phone} · {Transport}" :
         telemetry.Get("connected").On() ? $"Phone connected · {Transport}" : "No phone connected";
-
-    private Action BuildOverview(Panel panel)
-    {
-        var connection = Section(panel, "Connection");
-        var phone = Detail();
-        var listening = Detail();
-        connection.Children.Add(phone);
-        connection.Children.Add(listening);
-        Actions(connection, ActionButton("Pair new phone", () => { ShowPage(1); _ = Pair(); }, true),
-            ActionButton("Manage devices", () => ShowPage(1)), ActionButton("Restart receiver", () => _ = Restart()));
-        var inputs = Section(panel, "Windows input");
-        var engine = Detail();
-        var xbox = Detail();
-        inputs.Children.Add(engine);
-        inputs.Children.Add(xbox);
-        Actions(inputs, ActionButton("Controller diagnostics", () => ShowPage(3)),
-            ActionButton("Enable virtual USB", () => EnableUsb()));
-        var recent = Section(panel, "Recent activity");
-        var entries = Detail();
-        recent.Children.Add(entries);
-        return () =>
-        {
-            phone.Text = Connection;
-            listening.Text = NetworkSummary();
-            engine.Text = "Keyboard and mouse   " + Controller.Get("engineMessage").Text("Waiting for receiver");
-            xbox.Text = "Xbox   " + Controller.Get("gamepad").Get("status").Text("Waiting for receiver");
-            entries.Text = activity.Count == 0 ? "No recent activity" : string.Join("\n", activity.Reverse());
-        };
-    }
 
     private string NetworkSummary() => !devices.Exists() ? "Waiting for receiver" :
         devices.Get("error").Text(!devices.Get("enabled").On() ? "Local connections are off" :
