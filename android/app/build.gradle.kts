@@ -39,7 +39,7 @@ android {
         minSdk = 26
         // Runtime behavior upgrades are separate from the build-tool migration.
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.0"
+        versionCode = 10
+        versionName = "1.1.0"
     }
 }

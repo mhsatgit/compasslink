@@ -1,7 +1,7 @@
 # CompassLink
 
 ![Verify](https://github.com/mhsatgit/CompassLink/actions/workflows/verify.yml/badge.svg)
-![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
+![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)
 ![Windows](https://img.shields.io/badge/Windows-11%20x64-0078d4)
 ![Android](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)
 ![Connection](https://img.shields.io/badge/Connection-Secure%20local%20network-009688)
