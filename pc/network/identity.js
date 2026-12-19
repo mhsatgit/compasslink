@@ -34,6 +34,27 @@ function writeAtomic(directory, filename, data, createOnly = false) {
   }
 }
 
+// Private temporary file, flush, then atomically replace the destination.
+// The caller serializes edits to the same file.
+async function writeAtomicAsync(directory, filename, data) {
+  await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+  const target = path.join(directory, filename);
+  const temporary = `${target}.${crypto.randomUUID()}.tmp`;
+  const handle = await fs.promises.open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(data));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.promises.rename(temporary, target);
+  } catch (error) {
+    await fs.promises.rm(temporary, { force: true });
+    throw error;
+  }
+}
+
 function read(directory, filename, fallback) {
   try {
     return JSON.parse(fs.readFileSync(path.join(directory, filename), "utf8"));
@@ -102,6 +123,7 @@ module.exports = {
   loadIdentity,
   read,
   writeAtomic,
+  writeAtomicAsync,
   secret,
   hash,
   uuid,

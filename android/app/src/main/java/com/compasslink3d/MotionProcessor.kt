@@ -80,6 +80,7 @@ internal data class MotionVector(val x: Double, val y: Double, val z: Double) {
 }
 
 internal fun wrappedAngle(angle: Double) = atan2(sin(angle), cos(angle))
+private val orientationScale = sin(.65)
 internal fun freshMotion(timestamp: Long, now: Long) = timestamp > 0 && now - timestamp in 0..MOTION_STALE_NS
 
 internal fun motionSignal(value: Double, deadZone: Double, sensitivity: Double, limit: Double): Double {
@@ -127,7 +128,7 @@ internal class MotionProcessor(
         if (settings.source == MotionSource.ORIENTATION) {
             val angles = pose.angles()
             // Projection is continuous at a full turn. Near neutral it behaves as angular deflection.
-            process(angles, timestamp) { sin(wrappedAngle(it)) / sin(.65) }
+            process(angles, timestamp) { sin(it) / orientationScale }
         }
     }
 
@@ -224,7 +225,8 @@ internal class MotionProcessor(
                 settings.deadZone, settings.sensitivity, limit)
         val alpha = if (settings.smoothingMs == 0.0) 1.0 else -expm1(-dt * 1000 / settings.smoothingMs)
         filtered = LayoutPoint(smooth(filtered.x, x, alpha), smooth(filtered.y, y, alpha))
-        output = filtered * (if (filtered.length > limit) limit / filtered.length else 1.0)
+        val length = filtered.length
+        output = if (length > limit) filtered * (limit / length) else filtered
         when (settings.mapping) {
             MotionMapping.STICK -> emitStick(output)
             MotionMapping.MOUSE -> if (output != ZERO) {

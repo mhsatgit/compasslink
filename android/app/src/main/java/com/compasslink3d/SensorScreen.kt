@@ -168,15 +168,26 @@ internal class SensorScreen(
         }
     }
 
+    private var lastPose: MotionQuaternion? = null
+    private var lastRotation = -1
+    private var displayPose: MotionQuaternion? = null
+    private var heading: Double? = null
+
     fun render(now: Long, rotation: Int, streaming: Boolean, interrupted: Boolean,
         connected: Boolean, count: Long, force: Boolean) {
         val kind = sensors.absolute
         val at = sensors.timestamp(kind)
         val fresh = freshMotion(at, now)
         val q = kind?.let(sensors::pose)
-        val display = q?.forDisplay(rotation)
+        if (lastPose !== q || rotation != lastRotation) {
+            lastPose = q
+            lastRotation = rotation
+            displayPose = q?.forDisplay(rotation)
+            heading = displayPose?.headingDegrees()
+        }
+        val display = displayPose
         val magnetic = kind == MotionSensor.ROTATION
-        gauge.update(display?.headingDegrees(), !fresh, magnetic)
+        gauge.update(heading, !fresh, magnetic)
         // Keep the dial smooth without flooding accessibility services with rapidly changing text.
         val interval = if (accessibility?.isEnabled == true) 1_500_000_000L else 150_000_000L
         if (!force && now - lastUpdate < interval) return

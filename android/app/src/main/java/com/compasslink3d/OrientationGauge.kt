@@ -35,6 +35,24 @@ internal class OrientationGauge(context: Context) : View(context) {
     private var reading = "—"
     private val bearings = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     private val marks = Array(8) { (it * 45).toString() }
+    private var degrees: Int? = null
+    private fun ticks(length: Float, include: (Int) -> Boolean): FloatArray {
+        val lines = FloatArray(120 * 4)
+        var end = 0
+        for (i in 1 until 120) if (include(i)) {
+            val angle = Math.toRadians(i * 3.0)
+            val x = sin(angle).toFloat()
+            val y = -cos(angle).toFloat()
+            lines[end++] = x * 100
+            lines[end++] = y * 100
+            lines[end++] = x * length
+            lines[end++] = y * length
+        }
+        return lines.copyOf(end)
+    }
+    private val major = ticks(87f) { it % 15 == 0 }
+    private val medium = ticks(91f) { it % 5 == 0 && it % 15 != 0 }
+    private val minor = ticks(96f) { it % 5 != 0 }
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES }
 
@@ -44,8 +62,11 @@ internal class OrientationGauge(context: Context) : View(context) {
         heading = next
         stale = lastKnown
         magnetic = north
-        val degrees = value?.let(::roundedHeading)
-        reading = degrees?.let { "$it°" } ?: "—"
+        val rounded = value?.let(::roundedHeading)
+        if (rounded != degrees) {
+            degrees = rounded
+            reading = rounded?.let { "$it°" } ?: "—"
+        }
         invalidate()
     }
 
@@ -81,19 +102,16 @@ internal class OrientationGauge(context: Context) : View(context) {
         canvas.drawPath(index, pen)
         canvas.save()
         canvas.rotate(-(value ?: 0f))
-        repeat(120) { tick ->
-            val major = tick % 15 == 0
-            val medium = tick % 5 == 0
-            pen.color = when {
-                tick == 0 && value != null -> accent
-                major -> CANVAS_TEXT
-                medium -> MUTED_TEXT
-                else -> CONTROL_OUTLINE
-            }
-            pen.strokeWidth = if (major) 2f else 1f
-            canvas.drawLine(0f, -100f, 0f, if (major) -87f else if (medium) -91f else -96f, pen)
-            canvas.rotate(3f)
-        }
+        pen.strokeWidth = 1f
+        pen.color = CONTROL_OUTLINE
+        canvas.drawLines(minor, pen)
+        pen.color = MUTED_TEXT
+        canvas.drawLines(medium, pen)
+        pen.strokeWidth = 2f
+        pen.color = CANVAS_TEXT
+        canvas.drawLines(major, pen)
+        if (value != null) pen.color = accent
+        canvas.drawLine(0f, -100f, 0f, -87f, pen)
         canvas.restore()
         if (value != null) {
             for (i in bearings.indices) {

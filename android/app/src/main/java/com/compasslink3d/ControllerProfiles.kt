@@ -104,6 +104,7 @@ internal class ControllerProfiles(
     private fun refresh() {
         list.removeAllViews()
         val chosen = selected()
+        val rows = mutableMapOf<String, View>()
         val lastPlayed = store.active.id.takeIf { store.hasPlayed }
         for ((builtInGroup, group) in store.profiles.groupBy { it.builtIn }.toSortedMap()) {
             list.addView(context.hint(if (builtInGroup) "Built-in layouts" else "My layouts"))
@@ -111,16 +112,23 @@ internal class ControllerProfiles(
                 val marker = if (profile.id == lastPlayed) "  ·  Last played" else ""
                 val item = context.builderButton(profile.name + marker, icon = R.drawable.ic_controller_gamepad) {
                     if (selectedId != profile.id) {
+                        rows[selectedId]?.isSelected = false
                         selectedId = profile.id
-                        refresh()
+                        rows[selectedId]?.isSelected = true
+                        refreshDetails(selected())
                     }
                 }
                 item.gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 item.isSelected = profile.id == chosen.id
+                rows[profile.id] = item
                 val params = LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.px(6) }
                 list.addView(item, params)
             }
         }
+        refreshDetails(chosen)
+    }
+
+    private fun refreshDetails(chosen: ControllerProfile) {
         val builtIn = chosen.builtIn
         name.text = chosen.name
         refreshOrientation()

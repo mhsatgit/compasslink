@@ -11,8 +11,94 @@ const readline = require("node:readline");
 const tls = require("node:tls");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createCompassServer } = require("../pc/server");
+const { createNetworkReceiver } = require("../pc/network/receiver");
 const { hash, loadIdentity, read } = require("../pc/network/identity");
 const { WindowsGamepad } = require("../pc/gamepad/windows-gamepad");
+
+test("disabled receiver caches unfiltered adapters and survives a failed refresh", async (t) => {
+  const directory = await mkdtemp(
+    path.join(os.tmpdir(), "compasslink-inventory-"),
+  );
+  let scans = 0,
+    fail = false;
+  const receiver = createNetworkReceiver({
+    directory,
+    interfaces() {
+      scans++;
+      if (fail) throw new Error("scan failed");
+      return [
+        { adapter: "Wi-Fi", host: "192.168.1." + scans, privateAddress: false },
+      ];
+    },
+  });
+  t.after(async () => {
+    await receiver.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await receiver.start();
+  for (let i = 0; i < 1000; i++) {
+    assert.equal(receiver.snapshot().available[0].host, "192.168.1.1");
+  }
+  assert.equal(scans, 1);
+  assert.ok(Object.isFrozen(receiver.snapshot().available[0]));
+  await receiver.command({
+    action: "configure",
+    enabled: false,
+    interfaces: ["Missing"],
+  });
+  assert.deepEqual(receiver.snapshot().interfaces, ["Missing"]);
+  assert.equal(receiver.snapshot().available[0].host, "192.168.1.2");
+  fail = true;
+  await receiver.command({ action: "refresh" });
+  assert.match(receiver.snapshot().error, /refresh/);
+  assert.equal(receiver.snapshot().available[0].host, "192.168.1.2");
+  assert.deepEqual(receiver.snapshot().endpoints, []);
+  fail = false;
+  await receiver.command({ action: "refresh" });
+  assert.equal(receiver.snapshot().available[0].host, "192.168.1.4");
+  assert.equal(receiver.snapshot().error, null);
+});
+
+test("reconciliation retires removed adapters and discards late scans on shutdown", async (t) => {
+  const directory = await mkdtemp(
+    path.join(os.tmpdir(), "compasslink-reconcile-"),
+  );
+  let available = [{ adapter: "Test", host: "127.0.0.1" }];
+  let stops = 0;
+  const receiver = createNetworkReceiver(
+    {
+      directory,
+      port: 0,
+      enabledByDefault: true,
+      interfaces: () => available,
+      discovery: () => () => {
+        stops++;
+      },
+    },
+    () => {},
+  );
+  t.after(async () => {
+    await receiver.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await receiver.start();
+  assert.equal(receiver.snapshot().endpoints.length, 1);
+  available = [];
+  await receiver.command({ action: "refresh" });
+  assert.equal(stops, 1);
+  assert.deepEqual(receiver.snapshot().endpoints, []);
+  let finish;
+  available = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const refresh = receiver.command({ action: "refresh" });
+  await new Promise(setImmediate);
+  const close = receiver.close();
+  finish([{ adapter: "Other", host: "127.0.0.1" }]);
+  await Promise.all([refresh, close]);
+  assert.deepEqual(receiver.snapshot().available, []);
+  assert.deepEqual(receiver.snapshot().endpoints, []);
+});
 
 const HOST = "127.0.0.1";
 const LEGACY_TOKEN = "a".repeat(64);
@@ -58,6 +144,7 @@ async function setup(t, overrides = {}) {
       directory,
       port: 0,
       interfaces: () => [{ adapter: "Test", host: HOST }],
+      encodeQr: (payload, options) => qrCode.toBuffer(payload, options),
       discovery(host, port) {
         discovery.push(["start", host, port]);
         return () => discovery.push(["stop", host, port]);

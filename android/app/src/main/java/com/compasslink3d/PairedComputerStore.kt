@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyStore
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -25,17 +26,29 @@ internal data class PairedComputer(
 ) {
     override fun toString() = "PairedComputer(id=$id, name=$name)"
 
+    fun connectedAt(address: ConnectionEndpoint, alreadyConnected: Boolean, now: Long): PairedComputer {
+        if (alreadyConnected && address == (if (address.bluetooth) bluetoothPeer else endpoint)) return this
+        return if (address.bluetooth) copy(bluetoothPeer = address, lastConnected = now)
+            else copy(endpoint = address, lastConnected = now)
+    }
+
     fun json() = JSONObject().put("id", id).put("name", name).put("fingerprint", fingerprint)
         .put("endpoint", endpoint.json()).put("deviceId", deviceId).put("credential", credential)
         .put("lastConnected", lastConnected).put("bluetoothPeer", bluetoothPeer?.host)
 }
 
-internal class PairedComputerStore(directory: File) {
+internal class PairedComputerStore private constructor(directory: File) {
+    // Keep encrypted writes in order across activity recreation. Explicit edits
+    // wait for durable storage, while last-seen metadata can be superseded.
+    companion object {
+        private val disk = Executors.newSingleThreadExecutor()
+        fun open(directory: File) = java.util.concurrent.CompletableFuture.supplyAsync({ PairedComputerStore(directory) }, disk)
+    }
     private val file = AtomicFile(File(directory, "paired-computers"))
     private val alias = "compasslink.paired-computers.v1"
     var loadFailed = false
         private set
-    var computers = load()
+    @Volatile var computers = load()
         private set
 
     private fun key(create: Boolean): SecretKey {
@@ -77,7 +90,7 @@ internal class PairedComputerStore(directory: File) {
         emptyList()
     }
 
-    private fun save(next: List<PairedComputer>) {
+    private fun persist(next: List<PairedComputer>) {
         require(next.size <= 32) { "Forget a saved computer before adding another." }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
@@ -88,11 +101,23 @@ internal class PairedComputerStore(directory: File) {
         try {
             stream.write(encoded)
             file.finishWrite(stream)
-            computers = next
-            loadFailed = false
         } catch (failure: Exception) {
             file.failWrite(stream)
             throw failure
+        }
+    }
+
+    private fun save(next: List<PairedComputer>) {
+        disk.submit { persist(next) }.get()
+        computers = next
+        loadFailed = false
+    }
+
+    fun rememberConnection(computer: PairedComputer) {
+        val next = listOf(computer) + computers.filterNot { it.id == computer.id }
+        computers = next
+        disk.execute {
+            if (computers === next) runCatching { persist(next) }
         }
     }
 

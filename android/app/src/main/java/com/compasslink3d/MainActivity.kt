@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var sensors: MotionSensors
     private val motionHandler = Handler(Looper.getMainLooper())
     private val motionTick = Runnable { tickMotion() }
+    private var nextMotionTick = 0L
     private var sensorScreen: SensorScreen? = null
     private var streamInterrupted = false
     private var controllerPad: ControllerPad? = null
@@ -62,7 +63,11 @@ class MainActivity : Activity() {
         List(list.length()) { list.getString(it) }
     }
     private val profileCodec by lazy { ProfileCodec(supportedKeys.toSet()) }
-    private val profiles by lazy { ControllerProfileStore(this, profileCodec) }
+    private val profiles by lazy {
+        synchronized(documents) {
+            profileStore ?: ControllerProfileStore(applicationContext, profileCodec).also { profileStore = it }
+        }
+    }
     private val grantStore by lazy { ControllerGrantStore(noBackupFilesDir) }
     private var processors = emptyList<MotionProcessor>()
     private var gyroscopes = emptyMap<String, GyroscopeProcessor>()
@@ -106,6 +111,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        documents.execute { profiles }
         controllerWindow = ControllerWindow(window)
         outputMode = OutputMode.entries.firstOrNull { it.wire == savedInstanceState?.getString("outputMode") }
             ?: OutputMode.KEYBOARD
@@ -465,6 +471,7 @@ class MainActivity : Activity() {
         playSurface?.visibility = if (playing) View.VISIBLE else View.GONE
         controllerOptions?.visibility = if (playing) View.GONE else View.VISIBLE
         controllerWindow.immersive(playing)
+        updateKeepAwake()
         val profile = playProfile
         if (profile != null) {
             val lock = playLock(profile)
@@ -562,6 +569,7 @@ class MainActivity : Activity() {
             if (playProfile == null) "No controller profile active"
                 else if (controllerReady) "Profile synchronized" else "Profile awaiting synchronization",
             "Pending button and pointer reports ${transport?.queuedReports ?: 0}",
+            "Telemetry coalesced ${transport?.coalescedSamples ?: 0} · stale ${transport?.staleSamples ?: 0}",
             "Input queue overflows ${transport?.queueOverflows ?: 0}",
         ).joinToString("\n"))
     }
@@ -748,26 +756,55 @@ class MainActivity : Activity() {
         if (requestCode == EXPORT_PROFILE || requestCode == EXPORT_BUNDLE) pendingExport = null
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
-        reportErrors {
-            when (requestCode) {
-                IMPORT_PROFILE -> {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBounded(MAX_PROFILE_BUNDLE_BYTES) }
-                        ?: throw java.io.IOException("Could not open the selected profile")
-                    val importedId = profiles.importDocument(bytes)
-                    showProfiles()
-                    library?.selectImported(importedId)
+        val origin = library
+        val resolver = applicationContext.contentResolver
+        val store = profiles
+        val codec = profileCodec
+        val exporting = requestCode == EXPORT_PROFILE || requestCode == EXPORT_BUNDLE
+        val snapshot = if (exporting) store.profiles else emptyList()
+        documents.execute {
+            try {
+                val importedId = when (requestCode) {
+                    IMPORT_PROFILE -> {
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBounded(MAX_PROFILE_BUNDLE_BYTES) }
+                            ?: throw java.io.IOException("Could not open the selected profile")
+                        store.importDocument(bytes)
+                    }
+                    EXPORT_PROFILE, EXPORT_BUNDLE -> {
+                        val profile = snapshot.firstOrNull { it.id == export }
+                            ?: throw IllegalStateException("The saved profile could not be found")
+                        val document = if (requestCode == EXPORT_BUNDLE) ProfileBundle.export(profile, snapshot).encode(codec)
+                            else codec.encode(profile)
+                        val bytes = document.toString().toByteArray(Charsets.UTF_8)
+                        val target = resolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("The file could not be opened")
+                        target.use { it.write(bytes) }
+                        null
+                    }
+                    EXPORT_RECOVERY -> {
+                        val target = resolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("The file could not be opened")
+                        target.use(store::exportDamaged)
+                        null
+                    }
+                    else -> return@execute
                 }
-                EXPORT_PROFILE, EXPORT_BUNDLE -> {
-                    val profile = export?.let(profiles::find) ?: throw IllegalStateException("The saved profile could not be found")
-                    val document = if (requestCode == EXPORT_BUNDLE) ProfileBundle.export(profile, profiles.profiles).encode(profileCodec)
-                        else profileCodec.encode(profile)
-                    val target = contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("The file could not be opened")
-                    target.use { it.write(document.toString().toByteArray(Charsets.UTF_8)) }
-                    android.widget.Toast.makeText(this, "Controller profile exported", android.widget.Toast.LENGTH_SHORT).show()
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    if (importedId != null && origin != null && origin === library) {
+                        showProfiles()
+                        library?.selectImported(importedId)
+                    } else {
+                        val message = if (importedId != null) "Controller profile imported" else "Controller profile exported"
+                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    }
                 }
-                EXPORT_RECOVERY -> {
-                    val target = contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("The file could not be opened")
-                    target.use(profiles::exportDamaged)
+            } catch (error: Exception) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        if (error is IllegalArgumentException || error is IllegalStateException ||
+                            error is org.json.JSONException || error is java.io.IOException || error is SecurityException)
+                            reportErrors { throw error }
+                        else showError("Could not read or save the selected file.")
+                    }
                 }
             }
         }
@@ -951,7 +988,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateKeepAwake() {
-        if (streaming || (controllerPad != null && transport != null)) {
+        if (foreground && (streaming || (playing && transport != null))) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -972,7 +1009,10 @@ class MainActivity : Activity() {
             preview?.settings?.source == MotionSource.ORIENTATION || sources.any { it.settings.source == MotionSource.ORIENTATION },
             preview?.settings?.source == MotionSource.GYROSCOPE || sources.any { it.settings.source == MotionSource.GYROSCOPE })
         motionHandler.removeCallbacks(motionTick)
-        if (foreground && (sensors.active || active || preview != null)) motionHandler.post(motionTick)
+        if (foreground && (sensors.active || active || preview != null)) {
+            nextMotionTick = SystemClock.uptimeMillis()
+            motionHandler.post(motionTick)
+        }
         if (foreground) refreshSensors()
         return sensors.absolute != null
     }
@@ -1066,14 +1106,22 @@ class MainActivity : Activity() {
         }
         if (process.isNotEmpty()) {
             process.forEach { it.expire(now) }
-            session?.freshMotion = process.filter { it.fresh(now) }.map { it.id }
+            if (session != null) {
+                val previous = session.freshMotion
+                var count = 0
+                var changed = false
+                for (item in process) if (item.fresh(now)) {
+                    if (previous.getOrNull(count++) != item.id) changed = true
+                }
+                if (changed || count != previous.size) session.freshMotion = process.mapNotNull { if (it.fresh(now)) it.id else null }
+            }
         }
 
         if (sensorScreen != null) refreshSensors(now, force = false)
         val absoluteAt = sensors.timestamp(sensors.absolute)
         val newStreamSample = streaming && sensorLinkReady && freshMotion(absoluteAt, now) && absoluteAt > streamedAt
         if (session != null && (newStreamSample || processor != null && now - telemeteredAt >= 40_000_000L)) {
-            val sample = sensors.telemetry(now, activeProcessors, connectionMode, includePose = streaming && sensorLinkReady)
+            val sample = sensors.telemetry(now, activeProcessors, connectionMode, includePose = newStreamSample)
             session.send(sample)
             telemeteredAt = now
             if (newStreamSample) streamedAt = absoluteAt
@@ -1085,7 +1133,10 @@ class MainActivity : Activity() {
                 processor?.output ?: LayoutPoint(0.0, 0.0), activeProcessors.joinToString("\n") { it.summary(now) })
             lastPanelTimestamp = now
         }
-        if (sensors.active || motionActive || gyroPreview != null) motionHandler.postDelayed(motionTick, 16L)
+        if (sensors.active || motionActive || gyroPreview != null) {
+            nextMotionTick = nextDeadline(nextMotionTick, SystemClock.uptimeMillis(), 16)
+            motionHandler.postAtTime(motionTick, nextMotionTick)
+        }
     }
 
     override fun onResume() {
@@ -1159,13 +1210,15 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        connections.cancelPairing()
+        connections.close()
         closeTransport()
         motionHandler.removeCallbacks(motionTick)
         super.onDestroy()
     }
 
     private companion object {
+        val documents = java.util.concurrent.Executors.newSingleThreadExecutor()
+        var profileStore: ControllerProfileStore? = null
         const val IMPORT_PROFILE = 21
         const val EXPORT_PROFILE = 22
         const val EXPORT_BUNDLE = 23

@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([switch]$BuildOnly, [switch]$Foreground)
+param([switch]$BuildOnly, [switch]$Foreground, [switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
@@ -13,6 +13,7 @@ $cache = Join-Path $root '.tools/gamepad'
 function Get-PinnedArchive([string]$Name, [string]$Url, [string]$Algorithm, [string]$Digest) {
     $file = Join-Path $cache $Name
     if (!(Test-Path -LiteralPath $file)) {
+        if ($Offline) { throw "The pinned archive $Name is missing from the local cache." }
         & node (Join-Path $PSScriptRoot 'download.cjs') $Url $file | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Could not download $Name." }
     }

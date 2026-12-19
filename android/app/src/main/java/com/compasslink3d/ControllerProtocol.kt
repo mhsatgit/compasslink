@@ -122,9 +122,25 @@ internal class OrderedControllerInput {
 /** Keeps analog updates bounded without discarding partial mouse pixels or wheel steps. */
 internal class ContinuousInput {
     private val axes = mutableMapOf<String, LayoutPoint>()
+    private val activeAxes = mutableSetOf<String>()
     private val deltas = mutableMapOf<String, LayoutPoint>()
     private val wheels = mutableMapOf<String, Double>()
     private val gyroscopes = mutableMapOf<String, ControllerInput.Gyroscope>()
+
+    // Partial pixels and wheel steps are retained, but must never keep the writer awake.
+    val hasPending: Boolean @Synchronized get() = axes.isNotEmpty() ||
+        deltas.values.any { it.x.toInt() != 0 || it.y.toInt() != 0 } || wheels.values.any { it.toInt() != 0 }
+    val hasGyroscopes: Boolean @Synchronized get() = gyroscopes.isNotEmpty()
+
+    @Synchronized
+    fun isAxisEdge(event: ControllerInput.Axis): Boolean {
+        if (event.value.x == 0.0 && event.value.y == 0.0) {
+            activeAxes.remove(event.control)
+            axes.remove(event.control)
+            return true
+        }
+        return activeAxes.add(event.control)
+    }
 
     @Synchronized
     fun offer(event: ControllerInput) {
@@ -191,6 +207,7 @@ internal class ContinuousInput {
     @Synchronized
     fun clear() {
         axes.clear()
+        activeAxes.clear()
         deltas.clear()
         wheels.clear()
         gyroscopes.clear()

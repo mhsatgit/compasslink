@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([string]$InnoCompiler = $env:COMPASSLINK_ISCC)
+param([string]$InnoCompiler = $env:COMPASSLINK_ISCC, [switch]$Candidate, [switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
@@ -9,6 +9,8 @@ $version = (Get-Content -Raw (Join-Path $root 'package.json') | ConvertFrom-Json
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
 $cache = Join-Path $root '.tools/windows-release'
 $release = Join-Path $root "dist/CompassLink-V$version"
+if ($Candidate) { $release += '-optimized' }
+if ($Offline) { $env:npm_config_offline = 'true' }
 [void][IO.Directory]::CreateDirectory($cache)
 [void][IO.Directory]::CreateDirectory($release)
 if (!$InnoCompiler) {
@@ -41,6 +43,7 @@ try {
         [void][IO.Directory]::CreateDirectory($directory)
     }
     if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
+        if ($Offline) { throw 'The pinned Node.js archive is missing from the local cache.' }
         & node (Join-Path $PSScriptRoot 'download.cjs') 'https://nodejs.org/dist/v24.19.0/node-v24.19.0-win-x64.zip' $archive
         Assert-Exit 'Download of Node.js'
     }
@@ -78,7 +81,9 @@ try {
 
     & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'pc/windows/InputEngine.ps1') -OutputPath (Join-Path $native 'InputEngine.exe')
     Assert-Exit 'Compilation of Windows input engine'
-    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start-gamepad.ps1') -BuildOnly
+    $gamepadOptions = @('-BuildOnly')
+    if ($Offline) { $gamepadOptions += '-Offline' }
+    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start-gamepad.ps1') @gamepadOptions
     Assert-Exit 'Preparation of pinned HIDMaestro and .NET SDK'
     $dotnetRoot = Join-Path $root '.tools/gamepad/dotnet'
     $dotnet = Join-Path $dotnetRoot 'dotnet.exe'
@@ -92,6 +97,7 @@ try {
     Assert-Exit 'Build of the CompassLink icon'
     $publish = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--artifacts-path', $nativeBuild,
         '--source', 'https://api.nuget.org/v3/index.json', '-p:DebugType=None', '-p:NuGetAudit=false')
+    if ($Offline) { $publish += '--no-restore' }
     & $dotnet publish (Join-Path $root 'pc/windows/desktop/CompassLink.csproj') @publish "-p:ApplicationIcon=$icon" "-p:Version=$version" -o $payload
     Assert-Exit 'Self-contained WPF publish'
     & $dotnet publish (Join-Path $root 'pc/windows/bluetooth-host/BluetoothHost.csproj') @publish -o (Join-Path $native 'Bluetooth')
@@ -108,9 +114,9 @@ try {
     & $InnoCompiler '/Qp' "/DStage=$stage" "/DAppVersion=$version" "/DAppIcon=$icon" "/O$stage" (Join-Path $root 'pc/windows/installer/CompassLink.iss')
     Assert-Exit 'Inno Setup compilation'
     $artifact = Join-Path $release 'CompassLink-Setup.exe'
-    $candidate = Join-Path $stage 'CompassLink-Setup.exe'
-    if (Test-Path -LiteralPath $artifact) { [IO.File]::Replace($candidate, $artifact, [NullString]::Value) }
-    else { [IO.File]::Move($candidate, $artifact) }
+    $stagedInstaller = Join-Path $stage 'CompassLink-Setup.exe'
+    if (Test-Path -LiteralPath $artifact) { [IO.File]::Replace($stagedInstaller, $artifact, [NullString]::Value) }
+    else { [IO.File]::Move($stagedInstaller, $artifact) }
     $releaseLicenses = Join-Path $release 'LICENSES'
     [void][IO.Directory]::CreateDirectory($releaseLicenses)
     Get-ChildItem -LiteralPath $notices -File | Copy-Item -Destination $releaseLicenses -Force

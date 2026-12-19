@@ -110,6 +110,20 @@ test(
     assert.deepEqual(snapshot.telemetry.last.q, [0, 0, 0, 1]);
     assert.equal(snapshot.devices.key, undefined);
     assert.ok(!JSON.stringify(snapshot).includes(token));
+    await send("poses", { enabled: true });
+    sensor.write(
+      '{"q":[0,0,0,1],"sensor":"test"}\n{"q":[0,0,1,0],"sensor":"test"}\n',
+    );
+    let pose = await next();
+    if (pose.sequence === 2) pose = await next();
+    assert.equal(pose.event, "pose");
+    assert.equal(pose.sequence, 3);
+    assert.equal(pose.generation, 1);
+    assert.deepEqual(pose.q, [0, 0, 1, 0]);
+    await send("poses", { enabled: false });
+    sensor.write('{"q":[0,0,0,1]}\n');
+    await delay(25);
+    await send("snapshot");
 
     const capture = net.createConnection(hello.sensorPort, address);
     t.after(() => capture.destroy());
@@ -156,6 +170,58 @@ test(
   },
 );
 
+test(
+  "a stalled preview pipe retains only the latest waiting pose",
+  { timeout: 3000 },
+  async () => {
+    const input = new PassThrough();
+    const output = new EventEmitter();
+    const frames = [];
+    let listener;
+    output.write = (line) => {
+      const frame = JSON.parse(line);
+      frames.push(frame);
+      if (frame.event === "pose") output.emit("pose");
+      return frame.sequence !== 1;
+    };
+    const app = {
+      async start() {
+        return { sensorPort: 1 };
+      },
+      async close() {},
+      setPoseListener(value) {
+        listener = value;
+      },
+    };
+    const session = serveDesktop(app, input, output);
+    input.write(
+      JSON.stringify({
+        version: 1,
+        id: 1,
+        method: "poses",
+        args: { enabled: true },
+      }) + "\n",
+    );
+    await new Promise(setImmediate);
+    listener({ sequence: 1 });
+    await new Promise(setImmediate);
+    for (let sequence = 2; sequence <= 1000; sequence++) listener({ sequence });
+    assert.equal(frames.at(-1).sequence, 1);
+    const resumed = once(output, "pose");
+    output.emit("drain");
+    await resumed;
+    assert.deepEqual(
+      frames
+        .filter((frame) => frame.event === "pose")
+        .map((frame) => frame.sequence),
+      [1, 1000],
+    );
+    input.end();
+    await session;
+    assert.equal(listener, null);
+  },
+);
+
 test("an oversized unterminated IPC frame stops the owned receiver", async () => {
   const input = new PassThrough(),
     output = new PassThrough();
@@ -172,3 +238,51 @@ test("an oversized unterminated IPC frame stops the owned receiver", async () =>
   await assert.rejects(session, /size limit/);
   assert.equal(closed, true);
 });
+
+test(
+  "release bypasses slow work and responses retain IDs across UTF-8 fragments",
+  { timeout: 3000 },
+  async () => {
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const events = createInterface({ input: output })[Symbol.asyncIterator]();
+    let finish,
+      received,
+      released = false;
+    const app = {
+      async start() {
+        return { sensorPort: 1 };
+      },
+      async close() {},
+      releaseInputs() {
+        released = true;
+      },
+      devices: {
+        command(data) {
+          received = data;
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        },
+      },
+    };
+    const session = serveDesktop(app, input, output);
+    await events.next();
+    const frame = (id, method, args = {}) =>
+      JSON.stringify({ version: 1, id, method, args }) + "\n";
+    const bytes = Buffer.from(frame(1, "pair", { name: "📱" }));
+    const cut = bytes.indexOf(240) + 1;
+    input.write(bytes.subarray(0, cut));
+    await new Promise(setImmediate);
+    input.write(bytes.subarray(cut));
+    input.write(frame(2, "release"));
+    assert.equal(JSON.parse((await events.next()).value).id, 2);
+    assert.equal(released, true);
+    assert.equal(received.name, "📱");
+    finish({});
+    assert.equal(JSON.parse((await events.next()).value).id, 1);
+    input.end(frame(3, "shutdown"));
+    await session;
+    output.end();
+  },
+);

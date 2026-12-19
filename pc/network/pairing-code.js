@@ -19,7 +19,7 @@ function generateCode() {
   }
 }
 
-async function createCodeExchange(fingerprint, userIdentifier) {
+async function registerCode(fingerprint, userIdentifier) {
   await opaque.ready;
   const code = generateCode();
   const identifiers = { server: fingerprint };
@@ -37,6 +37,17 @@ async function createCodeExchange(fingerprint, userIdentifier) {
     identifiers,
     keyStretching: "memory-constrained",
   });
+  return { code, serverSetup, registrationRecord, userIdentifier, identifiers };
+}
+
+async function openExchange({
+  code,
+  serverSetup,
+  registrationRecord,
+  userIdentifier,
+  identifiers,
+}) {
+  await opaque.ready;
   return {
     code,
     start(startLoginRequest) {
@@ -54,4 +65,13 @@ async function createCodeExchange(fingerprint, userIdentifier) {
   };
 }
 
-module.exports = { createCodeExchange, wireMessage };
+async function createCodeExchange(fingerprint, userIdentifier) {
+  return openExchange(await registerCode(fingerprint, userIdentifier));
+}
+
+module.exports = {
+  createCodeExchange,
+  registerCode,
+  openExchange,
+  wireMessage,
+};

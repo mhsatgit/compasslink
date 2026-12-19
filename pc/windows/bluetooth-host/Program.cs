@@ -35,13 +35,15 @@ async void Receive(StreamSocketListener sender, StreamSocketListenerConnectionRe
         using var tunnel = peer.GetStream();
         using var reader = new DataReader(bluetooth.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
         using var writer = new DataWriter(bluetooth.OutputStream);
-        await Task.WhenAny(ReadBluetooth(), WriteBluetooth());
+        var completed = await Task.WhenAny(ReadBluetooth(), WriteBluetooth());
+        await completed;
 
         async Task ReadBluetooth()
         {
+            var chunks = new ChunkBuffers();
             while (await reader.LoadAsync(4096) is var count && count > 0)
             {
-                var data = new byte[count];
+                var data = chunks.Get((int)count);
                 reader.ReadBytes(data);
                 await tunnel.WriteAsync(data);
             }
@@ -49,10 +51,13 @@ async void Receive(StreamSocketListener sender, StreamSocketListenerConnectionRe
 
         async Task WriteBluetooth()
         {
+            var chunks = new ChunkBuffers();
             var data = new byte[4096];
             while (await tunnel.ReadAsync(data) is var count && count > 0)
             {
-                writer.WriteBytes(data.AsSpan(0, count).ToArray());
+                var chunk = chunks.Get(count);
+                data.AsSpan(0, count).CopyTo(chunk);
+                writer.WriteBytes(chunk);
                 await writer.StoreAsync();
             }
         }
@@ -61,4 +66,17 @@ async void Receive(StreamSocketListener sender, StreamSocketListenerConnectionRe
     catch (SocketException) {}
     catch (ObjectDisposedException) {}
     catch (System.Runtime.InteropServices.COMException) {}
+}
+
+// DataReader and DataWriter consume whole arrays. Keep a small, bounded set
+// of exact lengths per direction. Each write completes before its next use.
+internal sealed class ChunkBuffers
+{
+    private readonly byte[]?[] buffers = new byte[8][];
+    internal byte[] Get(int size)
+    {
+        ref var slot = ref buffers[size % buffers.Length];
+        if (slot?.Length != size) slot = new byte[size];
+        return slot;
+    }
 }

@@ -23,9 +23,9 @@ internal class TouchPointer(
         val delta = (point - previous) * (1 / density)
         previous = point
         previousAt = time
-        if (!enabled || delta.length == 0.0) return null
+        if (!enabled || (delta.x == 0.0 && delta.y == 0.0)) return null
         val speed = delta.length * 1000 / elapsed
-        val gain = (1 + 1.2 * (speed / 300 - 1).coerceAtLeast(0.0).pow(1.25)).coerceAtMost(4.0)
+        val gain = if (speed <= 300) 1.0 else (1 + 1.2 * (speed / 300 - 1).pow(1.25)).coerceAtMost(4.0)
         val scale = sensitivity * gain
         val x = fraction.x + (delta.x * scale * if (control.settings.invertX) -1 else 1).coerceIn(-512.0, 512.0)
         val y = fraction.y + (delta.y * scale * if (control.settings.invertY) -1 else 1).coerceIn(-512.0, 512.0)

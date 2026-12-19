@@ -163,6 +163,42 @@ function hybridProfile() {
   };
 }
 
+test("same-chunk stick and trigger excursions reach the backend before release", async (t) => {
+  const gamepad = new TestGamepad();
+  const { phone } = await setup(t, { gamepad });
+  const { socket, send, request } = await phone(5);
+  t.after(() => socket.destroy());
+  await request("start", 0, { token, outputMode: "hybrid" });
+  assert.equal(
+    (await request("profile", 1, { profile: hybridProfile() })).type,
+    "controller.profile.ready",
+  );
+  gamepad.reports.length = 0;
+  socket.cork();
+  let n = 1;
+  for (const [control, x] of [
+    ["touch", 0.7],
+    ["touch", -0.5],
+    ["touch", 0],
+    ["scroll", 0.8],
+    ["scroll", 0],
+  ]) {
+    send("axis", ++n, { control, x, y: 0, revision: 1 });
+  }
+  socket.uncork();
+  await request("heartbeat", ++n, { freshMotion: [] });
+  assert.deepEqual(
+    gamepad.reports.map((r) => r.leftStick.x),
+    [0.7, -0.5, 0, 0, 0],
+  );
+  assert.deepEqual(
+    gamepad.reports.map((r) => r.rightTrigger),
+    [0, 0, 0, 0.8, 0],
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(gamepad.reports.length, 5);
+});
+
 test("drag reports reach Windows between their own mouse down and up", async (t) => {
   const { phone, engine, state } = await setup(t);
   const { socket, send, request } = await phone(5);

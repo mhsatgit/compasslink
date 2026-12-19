@@ -23,9 +23,12 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val controlRect = RectF()
+    private val colors = mutableMapOf<String, Int>()
+    private val widths = mutableMapOf<String, MutableMap<Float, Float>>()
+    private fun color(value: String) = colors.getOrPut(value) { Color.parseColor(value) }
     var originalAppearance = false
     protected val density: Double get() = resources.displayMetrics.density.toDouble()
-    protected var physical = emptyList<PhysicalControl>()
+    protected var physical = mutableListOf<PhysicalControl>()
         private set
     protected var models = emptyList<LayoutControl>()
         private set
@@ -40,10 +43,12 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
     }
 
     private fun rebuild() {
+        colors.clear()
+        widths.clear()
         physical = viewport?.let { area ->
             models.filter { it.type != ControlType.TOUCH_LOOK && (editing || it.visibleInPlay) }
-                .map { PhysicalControl(it, area.box(it)) }
-        }.orEmpty()
+                .mapTo(ArrayList()) { PhysicalControl(it, area.box(it)) }
+        } ?: mutableListOf()
         onPhysicalLayout()
         invalidate()
     }
@@ -97,18 +102,18 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
         canvas.save()
         canvas.translate(box.center.x.toFloat(), box.center.y.toFloat())
         canvas.rotate(box.rotation.toFloat())
-        paint.color = if (savedColors) Color.parseColor(if (active) style.pressed else style.background)
+        paint.color = if (savedColors) color(if (active) style.pressed else style.background)
             else if (active) ACTION_PRESSED else if (control.type == ControlType.TOUCHPAD) PANEL_COLOR else BUTTON_COLOR
         paint.alpha = alpha
         canvas.drawRoundRect(rect, radius, radius, paint)
-        val border = if (savedColors) Color.parseColor(style.border) else CANVAS_ACCENT
+        val border = if (savedColors) color(style.border) else CANVAS_ACCENT
         paint.color = border
         paint.alpha = alpha
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(1.5).toFloat()
         canvas.drawRoundRect(rect, radius, radius, paint)
         if (latched(control.id)) {
-            paint.color = if (savedColors) Color.parseColor(style.text) else CANVAS_TEXT
+            paint.color = if (savedColors) color(style.text) else CANVAS_TEXT
             paint.alpha = alpha
             paint.strokeWidth = dp(2).toFloat()
             rect.inset(dp(5).toFloat(), dp(5).toFloat())
@@ -117,7 +122,7 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
             rect.set(-halfW, -halfH, halfW, halfH)
         }
         paint.style = Paint.Style.FILL
-        val labelColor = if (savedColors) Color.parseColor(style.text) else CANVAS_TEXT
+        val labelColor = if (savedColors) color(style.text) else CANVAS_TEXT
         val unit = minOf(halfW, halfH)
         val labelSize = minOf(dp(18).toFloat(), unit * .52f)
         when (control.type) {
@@ -202,7 +207,8 @@ internal open class ControllerCanvas(context: Context, private val editing: Bool
         paint.textAlign = Paint.Align.CENTER
         paint.color = color
         paint.alpha = alpha
-        val measured = paint.measureText(label)
+        val measured = if (editing || widths.size >= 160 && label !in widths) paint.measureText(label)
+            else widths.getOrPut(label) { mutableMapOf() }.getOrPut(size) { paint.measureText(label) }
         if (measured > max) paint.textSize *= max / measured
         canvas.drawText(label, x, y - (paint.ascent() + paint.descent()) / 2, paint)
     }
@@ -400,6 +406,7 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!acceptsInput) return true
         fun position(index: Int) = LayoutPoint(event.getX(index).toDouble(), event.getY(index).toDouble())
+        var redraw = event.actionMasked != MotionEvent.ACTION_MOVE
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -417,15 +424,18 @@ internal class ControllerPad(context: Context, profile: ControllerProfile, priva
                         }
                     }
                 }
-                for (i in 0 until event.pointerCount)
-                    touch.move(event.getPointerId(i), position(i), event.eventTime)
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    if (!touch.pointerOnly(id)) redraw = true
+                    touch.move(id, position(i), event.eventTime)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
                 touch.up(event.getPointerId(index), position(index), event.eventTime, event.isCanceledRelease())
             MotionEvent.ACTION_CANCEL -> releaseAll()
         }
         timer.schedule()
-        invalidate()
+        if (redraw) invalidate()
         return true
     }
 

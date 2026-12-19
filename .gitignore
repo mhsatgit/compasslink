@@ -42,3 +42,11 @@ controller-authorization.json
 *.trace
 controller-profiles.json
 key.properties
+
+# Keep docs private by default; publish the transport reference and curated guides.
+/docs/*
+!/docs/transport.md
+!/docs/getting-started.md
+!/docs/motion-controls.md
+!/docs/building.md
+!/docs/troubleshooting.md

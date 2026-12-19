@@ -12,10 +12,11 @@ import java.io.OutputStream
 internal class ControllerProfileStore(context: Context, private val codec: ProfileCodec) {
     private val file = AtomicFile(File(context.filesDir, "controller-profiles.json"))
     private val builtInOrientations = context.getSharedPreferences("built-in-orientations", Context.MODE_PRIVATE)
-    private var custom = emptyList<ControllerProfile>()
-    private var activeId = DEFAULT_PROFILE_ID
+    private val selection = context.getSharedPreferences("last-controller", Context.MODE_PRIVATE)
+    @Volatile private var custom = emptyList<ControllerProfile>()
+    @Volatile private var activeId = DEFAULT_PROFILE_ID
     private var readable = true
-    var hasPlayed = false
+    @Volatile var hasPlayed = false
         private set
     var loadError: String? = null
         private set
@@ -38,6 +39,10 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
             readable = false
             loadError = "Saved profiles could not be read. ${error.message.orEmpty()}"
         }
+        if (readable) selection.getString("id", null)?.takeIf { find(it) != null }?.let {
+            activeId = it
+            hasPlayed = true
+        }
     }
 
     val profiles: List<ControllerProfile> get() = BUILT_IN_PROFILES.map(::configuredBuiltIn) + custom
@@ -52,38 +57,35 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         return if (policy == null) profile else profile.withOrientationPolicy(policy)
     }
 
-    fun setOrientation(id: String, policy: OrientationPolicy) {
+    @Synchronized fun setOrientation(id: String, policy: OrientationPolicy) {
         val profile = requireNotNull(find(id)) { "Profile does not exist" }
         if (profile.builtIn) builtInOrientations.edit().putString(id, policy.name).apply()
         else save(profile.withOrientationPolicy(policy))
     }
 
-    fun select(id: String) {
+    @Synchronized fun select(id: String) {
         val profile = requireNotNull(find(id)) { "Profile does not exist" }
         if (id == activeId && hasPlayed) return
-        if (readable) commit(custom, id, played = true)
-        else {
-            check(profile.builtIn)
-            activeId = id
-            hasPlayed = true
-        }
+        if (readable) selection.edit().putString("id", id).apply() else check(profile.builtIn)
+        activeId = id
+        hasPlayed = true
     }
 
-    fun save(profile: ControllerProfile) {
+    @Synchronized fun save(profile: ControllerProfile) {
         require(!profile.builtIn) { "Duplicate this built-in controller to edit it" }
         val revision = profile.copy(modifiedAt = maxOf(System.currentTimeMillis(), profile.createdAt))
         val checked = codec.decode(codec.encode(revision).toString().toByteArray(Charsets.UTF_8))
         replace(checked)
     }
 
-    fun importProfile(profile: ControllerProfile): String {
+    @Synchronized fun importProfile(profile: ControllerProfile): String {
         // Keep portable IDs when there is no collision so dependants can be imported afterwards.
         val imported = if (find(profile.id) == null) profile else profile.duplicate(profile.name)
         replace(imported)
         return imported.id
     }
 
-    fun importDocument(bytes: ByteArray): String {
+    @Synchronized fun importDocument(bytes: ByteArray): String {
         require(bytes.size <= MAX_PROFILE_BUNDLE_BYTES) { "Profile bundle exceeds the supported size" }
         val data = JSONObject(bytes.toString(Charsets.UTF_8))
         if (!data.has("format")) return importProfile(codec.decode(bytes))
@@ -92,12 +94,12 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         return bundle.selected
     }
 
-    fun exportDamaged(output: OutputStream) {
+    @Synchronized fun exportDamaged(output: OutputStream) {
         check(!readable) { "The profile library is readable" }
         file.openRead().use { it.copyTo(output) }
     }
 
-    fun resetDamaged() {
+    @Synchronized fun resetDamaged() {
         check(!readable) { "The profile library is readable" }
         val recovery = AtomicFile(File(file.baseFile.parentFile,
             "controller-profiles-damaged-${java.util.UUID.randomUUID()}.json"))
@@ -126,7 +128,7 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         commit(next, activeId)
     }
 
-    fun delete(id: String) {
+    @Synchronized fun delete(id: String) {
         require(find(id)?.builtIn != true) { "This controller is built in" }
         val dependent = custom.firstOrNull { it.id != id && id in it.hybrid?.quickSwitch.orEmpty().values }
         require(dependent == null) { "Remove or retarget the switch button in ${dependent?.name} before deleting this profile" }
@@ -146,6 +148,7 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         }
         val bytes = JSONObject().put("schemaVersion", version).put("activeId", selected).put("hasPlayed", played)
             .put("profiles", JSONArray(next.map(codec::encode))).toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_PROFILE_BUNDLE_BYTES) { "The saved profile library exceeds the supported size" }
         val writer = file.startWrite()
         try {
             writer.write(bytes)
@@ -157,6 +160,7 @@ internal class ControllerProfileStore(context: Context, private val codec: Profi
         custom = next.toList()
         activeId = selected
         hasPlayed = played
+        selection.edit().remove("id").apply()
     }
 }
 

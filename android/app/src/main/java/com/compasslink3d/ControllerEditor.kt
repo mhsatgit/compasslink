@@ -247,8 +247,13 @@ internal class ControllerEditor(
     )
 
     private fun drag(control: LayoutControl, finished: Boolean) {
-        val next = replacing(control)
-        if (finished) commit(next) else canvas.render(next.controls)
+        if (finished) commit(replacing(control))
+        else canvas.preview(control)?.let { corner ->
+            deleteButtons[control.id]?.let { button ->
+                button.translationX = (corner.x.toFloat() - deleteSize / 2f).coerceIn(0f, (canvas.width - deleteSize).coerceAtLeast(0).toFloat())
+                button.translationY = (corner.y.toFloat() - deleteSize / 2f).coerceIn(0f, (canvas.height - deleteSize).coerceAtLeast(0).toFloat())
+            }
+        }
     }
 
     private fun layoutDeleteButtons(corners: List<Pair<LayoutControl, LayoutPoint>>) {

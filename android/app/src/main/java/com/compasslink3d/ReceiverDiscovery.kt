@@ -81,7 +81,9 @@ internal class ReceiverDiscovery(context: Context, private val changed: () -> Un
     }
 
     fun stop() {
+        if (listener == null && !resolving && found.isEmpty()) return
         epoch++
+        resolving = false
         listener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         listener = null
         if (Build.VERSION.SDK_INT >= 34)
@@ -108,10 +110,10 @@ internal class ReceiverDiscovery(context: Context, private val changed: () -> Un
             override fun onServiceInfoCallbackUnregistered() = Unit
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = fallback(this)
             override fun onServiceLost() {
-                if (epoch == current && found.remove(key) != null) publish()
+                if (epoch == current && subscriptions[key] === this && found.remove(key) != null) publish()
             }
             override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
-                if (epoch == current && present.contains(key)) update(key, serviceInfo)
+                if (epoch == current && subscriptions[key] === this && present.contains(key)) update(key, serviceInfo)
             }
         }
         subscriptions[key] = callback
@@ -135,8 +137,9 @@ internal class ReceiverDiscovery(context: Context, private val changed: () -> Un
         val callback = object : NsdManager.ResolveListener {
             private fun finish(resolved: NsdServiceInfo?) {
                 main.post {
+                    if (current != epoch) return@post
                     resolving = false
-                    if (current == epoch && present.contains(key) && resolved != null) update(key, resolved)
+                    if (present.contains(key) && resolved != null) update(key, resolved)
                     resolveNext()
                 }
             }
@@ -160,7 +163,8 @@ internal class ReceiverDiscovery(context: Context, private val changed: () -> Un
             runCatching { ConnectionEndpoint.parse(host.hostAddress.orEmpty(), info.port) }.getOrNull()
         }.distinct().take(8)
         if (endpoints.isEmpty()) return
-        found[key] = NearbyReceiver(id, name, endpoints)
+        val value = NearbyReceiver(id, name, endpoints)
+        if (found.put(key, value) == value) return
         publish()
     }
 

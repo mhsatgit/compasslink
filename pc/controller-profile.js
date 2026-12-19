@@ -349,6 +349,13 @@ function parseGyroscope(value, mode) {
           bindings.length
       )
         return null;
+      for (const [index, entry] of bindings.entries()) {
+        entry.slot = `gyro-${axes.length}-${directions.length}-${index}`;
+        entry.owner = `${value.id}:${entry.slot}`;
+        const { type, target } = entry.binding;
+        if (type === "POINTER" || type === "WHEEL")
+          entry.relativeTarget = `${type}:${target}`;
+      }
       directions.push(bindings);
     }
     axes.push({ engage: axis.engage, release: axis.release, directions });

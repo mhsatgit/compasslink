@@ -29,6 +29,14 @@ internal class ControllerEditorCanvas(
     }
 
     fun selectControl(id: String?) { selectedId = id }
+    fun preview(control: LayoutControl): LayoutPoint? {
+        val index = physical.indexOfFirst { it.model.id == control.id }
+        if (index < 0) return null
+        val box = viewport?.box(control) ?: return null
+        physical[index] = PhysicalControl(control, box)
+        invalidate()
+        return box.world(LayoutPoint(-box.width / 2, -box.height / 2))
+    }
     fun clamp(control: LayoutControl) = viewport?.clamp(control) ?: control
     fun cancelDrag() {
         val active = drag ?: return

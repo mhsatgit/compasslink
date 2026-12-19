@@ -218,6 +218,9 @@ internal sealed partial class MainWindow
 
     private void ShowPage(int index)
     {
+        if (page == index && scroll.Content != null) return;
+        motionView = null;
+        shownPose = 0;
         page = index;
         for (int i = 0; i < nav.Count; i++)
         {
@@ -240,6 +243,7 @@ internal sealed partial class MainWindow
             4 => BuildSettings(panel),
             _ => BuildOverview(panel)
         };
+        UpdatePresentation();
         Render();
         if (IsLoaded && SystemParameters.ClientAreaAnimation)
             panel.BeginAnimation(OpacityProperty, new DoubleAnimation(.55, 1, TimeSpan.FromMilliseconds(145))
@@ -252,10 +256,11 @@ internal sealed partial class MainWindow
         status.ToolTip = receiverLight.ToolTip = receiverStatus;
         receiverLight.Fill = Brush(receiverStatus == "Receiver running" ? "Accent" : "Muted");
         bool connected = Active.Exists() || telemetry.Get("connected").On();
-        if (connected != phoneLight.HasAnimatedProperties && SystemParameters.ClientAreaAnimation &&
-            !SystemParameters.HighContrast)
+        bool animate = connected && WindowState != WindowState.Minimized && !closing &&
+            SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        if (animate != phoneLight.HasAnimatedProperties)
         {
-            phoneLight.BeginAnimation(OpacityProperty, connected
+            phoneLight.BeginAnimation(OpacityProperty, animate
                 ? new DoubleAnimation(1, .45, TimeSpan.FromSeconds(1.15))
                     { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever }
                 : null);

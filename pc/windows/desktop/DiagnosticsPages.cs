@@ -13,6 +13,7 @@ internal sealed partial class MainWindow
         var row = new SplitPanel(panel, 1.49, 630);
         var view = Section(row.Left, "Phone orientation", "Phone");
         var model = new PhoneView();
+        motionView = model;
         view.Children.Add(model);
         view.SizeChanged += (_, _) => model.Height = Math.Clamp(view.ActualWidth * .80, 268, 414);
         var camera = ActionButton("Face camera", model.FaceCamera);
@@ -63,7 +64,11 @@ internal sealed partial class MainWindow
             bool fresh = last.Exists() && !telemetry.Get("stale").On();
             var q = last.Get("q").Items().Select(item => item.Number()).ToArray();
             // Reopening Motion after streaming stops should still show the last recorded pose.
-            if (last.Exists()) model.Update(q);
+            if (last.Exists() && telemetry.Get("count").TryGetInt64(out long sequence) && sequence > shownPose)
+            {
+                model.Update(q);
+                shownPose = sequence;
+            }
             var pose = fresh ? ReadOrientation(q) : null;
             pitch.Update(pose?.Pitch, 90);
             yaw.Update(pose?.Yaw, 180);
@@ -223,6 +228,7 @@ internal sealed partial class MainWindow
         var bindings = Section(columns.Left, "Profile bindings", "Settings");
         var controls = Detail();
         bindings.Children.Add(controls);
+        (ReceiverClient?, string, bool)? displayed = null;
         return () =>
         {
             var c = Controller;
@@ -255,6 +261,9 @@ internal sealed partial class MainWindow
             emitted.Text = string.Join("\n", c.Get("motions").Items().Concat(c.Get("gyroscopes").Items()).Select(mapping =>
                 $"{mapping.Get("label").Text(mapping.Get("id").Text())}   ·   {mapping.Get("source").Text()} {mapping.Get("mapping").Text()}\n" +
                 DescribeMotion(mapping.Get("last"))).DefaultIfEmpty("No motion mapping active"));
+            var key = (receiver, c.Get("mappingRevision").Text(), c.Get("synchronized").On());
+            if (displayed == key) return;
+            displayed = key;
             controls.Text = string.Join("\n", c.Get("controls").Items().Select(control =>
                 $"{control.Get("label").Text(control.Get("id").Text())}   " + string.Join(" · ",
                  control.Get("bindings").Items().Select(binding => $"{binding.Get("slot").Text()} → {binding.Get("action").Text()}")))

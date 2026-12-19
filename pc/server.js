@@ -69,6 +69,8 @@ function createCompassServer({
 } = {}) {
   const state = { last: null, receivedAt: null, count: 0 };
   let poseSocket = null;
+  let poseListener;
+  let poseGeneration = 0;
   let poseAt = null;
   let motion = null;
   let motionSocket = null;
@@ -201,11 +203,20 @@ function createCompassServer({
           }
           if (sample.q) {
             policy?.sensor();
+            if (socket !== poseSocket) poseGeneration++;
             poseSocket = socket;
             poseAt = now;
             state.last = sample;
             state.receivedAt = Date.now();
             state.count++;
+            poseListener?.({
+              generation: poseGeneration,
+              sequence: state.count,
+              sensor: sample.sensor,
+              timestampNs: sample.timestampNs,
+              receivedAt: state.receivedAt,
+              q: sample.q,
+            });
           }
         } catch {
           /* Discard malformed samples without dropping subsequent valid samples. */
@@ -251,6 +262,7 @@ function createCompassServer({
     return (closing ??= shutdown());
   }
   async function shutdown() {
+    poseListener = null;
     controller.stop();
     for (const socket of clients) socket.destroy();
     await Promise.all([
@@ -267,6 +279,9 @@ function createCompassServer({
     start,
     close,
     snapshot,
+    setPoseListener(listener) {
+      poseListener = listener;
+    },
     releaseInputs: controller.stop,
     submitCapture: captures.deliver,
     devices: network && {

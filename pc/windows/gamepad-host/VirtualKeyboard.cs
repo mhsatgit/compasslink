@@ -12,6 +12,7 @@ internal sealed class VirtualKeyboard : IDisposable
     private const string HardwareId = "VID_FFFF&PID_434C";
     private readonly HMController controller;
     private readonly HashSet<HMKey> keys = [];
+    private readonly HMKey[] report = new HMKey[256];
     private HMKeyModifiers modifiers;
 
     private VirtualKeyboard(HMController controller) => this.controller = controller;
@@ -73,7 +74,8 @@ internal sealed class VirtualKeyboard : IDisposable
             if (down) keys.Add(usage);
             else keys.Remove(usage);
         }
-        controller.SubmitKeyboard(modifiers, keys.ToArray());
+        keys.CopyTo(report);
+        controller.SubmitKeyboard(modifiers, report.AsSpan(0, keys.Count));
     }
 
     private static HMKey MapKey(byte key) => key switch

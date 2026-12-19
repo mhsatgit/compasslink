@@ -52,6 +52,7 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
         var registered = false
         var accuracy = 0
         var timestamp = 0L
+        var orientation: MotionQuaternion? = null
     }
     private val readings = MotionSensor.entries.map { Reading(manager.getDefaultSensor(it.type)) }
     private val quaternion = FloatArray(4)
@@ -108,6 +109,7 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
             manager.unregisterListener(this, sensor)
             reading.registered = false
             reading.timestamp = 0
+            reading.orientation = null
             reading.rate.clear()
         }
     }
@@ -133,6 +135,7 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
                 return
             }
             quaternion.copyInto(reading.values)
+            reading.orientation = null
         } else values.copyInto(reading.values, endIndex = 3)
         reading.accuracy = event.accuracy
         reading.timestamp = time
@@ -148,9 +151,12 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun pose(kind: MotionSensor): MotionQuaternion? {
-        if (timestamp(kind) == 0L) return null
-        val (w, x, y, z) = readings[kind.ordinal].values
+        val reading = readings[kind.ordinal]
+        if (reading.timestamp == 0L) return null
+        reading.orientation?.let { return it }
+        val (w, x, y, z) = reading.values
         return MotionQuaternion(x.toDouble(), y.toDouble(), z.toDouble(), w.toDouble()).normalized()
+            .also { reading.orientation = it }
     }
 
     fun vector(kind: MotionSensor): MotionVector {
@@ -161,15 +167,18 @@ internal class MotionSensors(private val manager: SensorManager, private val onG
     fun telemetry(now: Long, processors: List<MotionProcessor>, connection: String, includePose: Boolean): SensorSample {
         val used = absolute?.takeIf { includePose && freshMotion(timestamp(it), now) }
         val pose = used?.let(::pose)
+        val stats = if (processors.isEmpty()) emptyList() else MotionSensor.entries.map { kind ->
+            val reading = readings[kind.ordinal]
+            SensorDiagnostic(kind.wire, reading.sensor != null, reading.registered, reading.rate.hz(now))
+        }
+        fun freshVector(kind: MotionSensor) =
+            if (processors.isNotEmpty() && freshMotion(timestamp(kind), now)) vector(kind) else null
+        val gyro = freshVector(MotionSensor.GYRO)
+        val acceleration = freshVector(MotionSensor.ACCEL)
         val diagnostics = processors.map {
             val source = gameplay?.wire
             val age = it.centeredAt.takeIf { time -> time > 0 }?.let { time -> (now - time).coerceAtLeast(0) / 1_000_000 }
-            MotionDiagnostics(source, MotionSensor.entries.map { kind ->
-                val reading = readings[kind.ordinal]
-                SensorDiagnostic(kind.wire, reading.sensor != null, reading.registered, reading.rate.hz(now))
-            }, it.relative, age,
-                if (freshMotion(timestamp(MotionSensor.GYRO), now)) vector(MotionSensor.GYRO) else null,
-                if (freshMotion(timestamp(MotionSensor.ACCEL), now)) vector(MotionSensor.ACCEL) else null,
+            MotionDiagnostics(source, stats, it.relative, age, gyro, acceleration,
                 it.settings.mapping.name, it.settings.source.name,
                 when (it.settings.mapping) {
                     MotionMapping.STICK -> it.settings.stick
@@ -224,8 +233,13 @@ internal data class SensorSample(
     fun encode() = JSONObject().put("q", pose?.json() ?: JSONObject.NULL)
         .put("sensor", sensor ?: JSONObject.NULL).put("accuracy", accuracy ?: JSONObject.NULL)
         .put("timestampNs", timestamp.toString()).put("t", wallTime).put("connectionMode", connection)
-        .put("motion", mappings.firstOrNull()?.encode()?.apply {
-            put("mappings", JSONArray().apply { mappings.forEach { put(it.encode()) } })
+        .put("motion", mappings.firstOrNull()?.encode()?.let { first ->
+            val all = JSONArray().put(first)
+            for (index in 1 until mappings.size) all.put(mappings[index].encode())
+            JSONObject().apply {
+                for (name in first.keys()) put(name, first.get(name))
+                put("mappings", all)
+            }
         } ?: JSONObject.NULL).toString()
 }
 

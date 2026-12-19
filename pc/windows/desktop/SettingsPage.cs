@@ -34,7 +34,7 @@ internal sealed partial class MainWindow
         {
             enabled = enabled.IsChecked == true,
             interfaces = checks.Where(check => check.IsChecked == true).Select(check => (string)check.Content).ToArray()
-        }), true));
+        }), true), ActionButton("Refresh adapters", () => _ = Command("refresh")));
         var connections = Section(columns.Left, "Connection methods", "Devices");
         connections.Children.Add(methods);
 
@@ -56,22 +56,27 @@ internal sealed partial class MainWindow
             ActionButton("Open Windows network settings", () => OpenWindowsSettings("ms-settings:network-status")));
 
         string key = "";
+        string selection = "";
         return () =>
         {
             summary.Text = string.Join("\n", new[] { NetworkSummary(), EndpointSummary(), DiscoverySummary() }.Where(s => s.Length != 0));
             var configured = devices.Get("interfaces").Items().Select(item => item.Text()).ToHashSet();
+            string saved = devices.Get("interfaces").Text() + ":" + devices.Get("enabled").Text();
+            bool preserve = selection == saved;
+            var checkedNames = preserve ? checks.Where(c => c.IsChecked == true).Select(c => (string)c.Content).ToHashSet() : configured;
             var names = devices.Get("available").Items().Select(item => item.Get("adapter").Text())
-                .Concat(configured).Distinct().Order().ToArray();
-            string next = string.Join("|", names) + ":" + devices.Get("interfaces").Text() + ":" + devices.Get("enabled").Text();
+                .Concat(configured).Concat(checkedNames).Distinct().Order().ToArray();
+            string next = string.Join("|", names) + ":" + saved;
             if (next != key)
             {
                 key = next;
-                enabled.IsChecked = devices.Get("enabled").On();
+                selection = saved;
+                if (!preserve) enabled.IsChecked = devices.Get("enabled").On();
                 adapters.Children.Clear();
                 checks.Clear();
                 foreach (string name in names)
                 {
-                    var check = new CheckBox { Content = name, IsChecked = configured.Contains(name) };
+                    var check = new CheckBox { Content = name, IsChecked = checkedNames.Contains(name) };
                     checks.Add(check);
                     adapters.Children.Add(check);
                 }

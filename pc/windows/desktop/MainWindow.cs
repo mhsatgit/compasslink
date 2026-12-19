@@ -13,7 +13,7 @@ namespace CompassLink;
 internal sealed partial class MainWindow : Window
 {
     private readonly EventWaitHandle reopen;
-    private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(65) };
+    private readonly DispatcherTimer tick = new();
     private readonly string[] pages = ["Overview", "Devices", "Motion", "Controller", "Settings"];
     private readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock status = new();
@@ -25,7 +25,10 @@ internal sealed partial class MainWindow : Window
     private bool busy, polling, transitioning, closing, closeApproved;
     private int page;
     private Action render = () => { };
-    private DateTime nextRead;
+    private PhoneView? motionView;
+    private ReceiverClient? poseSource;
+    private long shownPose;
+    private TimeSpan lastFrame;
     private string lastNetwork = "", lastInput = "";
     private string lastPhone = "";
 
@@ -49,6 +52,7 @@ internal sealed partial class MainWindow : Window
         ShowPage(0);
 
         tick.Tick += async (_, _) => await Refresh();
+        StateChanged += (_, _) => { UpdatePresentation(); RenderShell(); };
         Loaded += async (_, _) =>
         {
             tick.Start();
@@ -71,6 +75,44 @@ internal sealed partial class MainWindow : Window
         Log.Write(text);
     }
 
+    private void UpdatePresentation()
+    {
+        bool visible = WindowState != WindowState.Minimized && !closing;
+        tick.Interval = TimeSpan.FromMilliseconds(!visible ? 750 : page is 2 or 3 ? 125 : 500);
+        var source = visible && !transitioning && page == 2 && receiver is { Ready: true } ? receiver : null;
+        if (source != poseSource)
+        {
+            CompositionTarget.Rendering -= PresentPose;
+            if (poseSource is { Ready: true } old && old == receiver && !transitioning && !closing)
+                _ = Subscribe(old, false);
+            poseSource = source;
+            if (source != null)
+            {
+                source.TakePose();
+                _ = Subscribe(source, true);
+                CompositionTarget.Rendering += PresentPose;
+            }
+        }
+        if (visible && IsLoaded) _ = Refresh();
+    }
+
+    private static async Task Subscribe(ReceiverClient child, bool enabled)
+    {
+        try { await child.Send("poses", new { enabled }); }
+        catch (Exception error) { Log.Write(error.Message); }
+    }
+
+    private void PresentPose(object? sender, EventArgs args)
+    {
+        if (args is not RenderingEventArgs frame || lastFrame == frame.RenderingTime) return;
+        lastFrame = frame.RenderingTime;
+        if (poseSource?.TakePose() is { } pose && pose.Sequence > shownPose)
+        {
+            motionView?.Update(pose.Orientation);
+            shownPose = pose.Sequence;
+        }
+    }
+
     private async Task Refresh()
     {
         if (reopen.WaitOne(0))
@@ -79,7 +121,7 @@ internal sealed partial class MainWindow : Window
             Activate();
         }
         var child = receiver;
-        if (polling || closing || transitioning || child?.Ready != true || DateTime.UtcNow < nextRead) return;
+        if (polling || closing || transitioning || child?.Ready != true || WindowState == WindowState.Minimized) return;
         polling = true;
         var inviteAtRequest = invitation;
         try
@@ -115,7 +157,6 @@ internal sealed partial class MainWindow : Window
         finally
         {
             polling = false;
-            nextRead = DateTime.UtcNow.AddMilliseconds(page is 2 or 3 ? 25 : 250);
         }
     }
 
@@ -123,6 +164,8 @@ internal sealed partial class MainWindow : Window
     {
         if (transitioning || closing || busy || driverBusy) return;
         transitioning = true;
+        shownPose = 0;
+        UpdatePresentation();
         receiverStatus = "Starting receiver…";
         devices = telemetry = default;
         invitation = null;
@@ -138,6 +181,7 @@ internal sealed partial class MainWindow : Window
             {
                 if (receiver != child || closing) return;
                 receiverStatus = message;
+                UpdatePresentation();
                 devices = telemetry = default;
                 invitation = null;
                 Record(message);
@@ -157,13 +201,14 @@ internal sealed partial class MainWindow : Window
                 await failed.Stop();
             }
         }
-        finally { transitioning = false; Render(); }
+        finally { transitioning = false; UpdatePresentation(); Render(); }
     }
 
     private async Task Command(string method, object? args = null, Action<JsonElement>? success = null)
     {
-        if (busy || closing || transitioning) return;
-        busy = true;
+        bool exclusive = method != "release";
+        if ((exclusive && busy) || closing || transitioning) return;
+        if (exclusive) busy = true;
         try
         {
             if (receiver is not { Ready: true } child) throw new IOException("The receiver is offline. Choose Restart receiver.");
@@ -175,7 +220,7 @@ internal sealed partial class MainWindow : Window
             Record(error.Message);
             MessageBox.Show(this, error.Message, "CompassLink", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        finally { busy = false; Render(); }
+        finally { if (exclusive) busy = false; Render(); await Refresh(); }
     }
 
     protected override async void OnClosing(CancelEventArgs e)
@@ -190,6 +235,7 @@ internal sealed partial class MainWindow : Window
             return;
         }
         closing = true;
+        UpdatePresentation();
         tick.Stop();
         receiverStatus = "Releasing inputs and stopping receiver…";
         Render();

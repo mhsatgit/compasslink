@@ -29,7 +29,9 @@ internal class ConnectionManager(
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val preferences = app.getSharedPreferences("connection-selection", Context.MODE_PRIVATE)
-    private val store = PairedComputerStore(app.noBackupFilesDir)
+    private val loading = PairedComputerStore.open(app.noBackupFilesDir)
+    private val store get() = loading.get()
+    private var closed = false
     private val secure = SecureConnection(app)
     private val discovery = ReceiverDiscovery(app) { changed(false) }
     private var browsing = false
@@ -39,11 +41,11 @@ internal class ConnectionManager(
     private var transportStatus = LinkStatus(LinkPhase.DISCONNECTED, "Choose a PC to connect.")
     var pairedStatus: LinkStatus? = null
         private set
-    var computer = store.computers.firstOrNull { it.id == preferences.getString("computer", null) }
+    var computer: PairedComputer? = null
         private set
     var legacy: ControllerGrant? = null
         private set
-    var connector: SessionConnector? = computer?.let(::connectorFor)
+    var connector: SessionConnector? = null
         private set
     @Volatile var endpoint: ConnectionEndpoint? = null
         private set
@@ -52,11 +54,32 @@ internal class ConnectionManager(
     var connectedSince: Long? = null
         private set
     val status get() = pairedStatus ?: transportStatus
-    val computers get() = store.computers
+    val computers get() = loading.getNow(null)?.computers.orEmpty()
     val receivers get() = discovery.receivers
     val discoveryMessage get() = discovery.message
-    val storageError get() = store.loadFailed
+    val storageError get() = loading.getNow(null)?.loadFailed == true
     val pairing get() = operation != null
+
+    init {
+        loading.thenAccept { saved ->
+            main.post {
+                if (closed) return@post
+                val selected = preferences.getString("computer", null)
+                val device = saved.computers.firstOrNull { it.id == selected }
+                val restore = device != null && connector == null && !pairing
+                if (restore) {
+                    computer = device
+                    connector = connectorFor(device)
+                }
+                changed(restore)
+            }
+        }
+    }
+
+    fun close() {
+        closed = true
+        cancelPairing()
+    }
 
     private class PairingOperation {
         val socket = AtomicReference<Socket?>()
@@ -151,7 +174,7 @@ internal class ConnectionManager(
 
     fun rename(device: PairedComputer, name: String) {
         require(validDeviceName(name)) { "Use a name between 1 and 63 characters." }
-        val renamed = device.copy(name = name.trim())
+        val renamed = store.computers.first { it.id == device.id }.copy(name = name.trim())
         editStore { store.remember(renamed) }
         if (computer?.id == renamed.id) computer = renamed
         changed(false)
@@ -175,14 +198,12 @@ internal class ConnectionManager(
         if (value.phase == LinkPhase.CONNECTED && address != null) {
             endpoint = address
             val selected = computer
-            if (selected != null && (selected.endpoint != address || previous.phase != LinkPhase.CONNECTED)) {
-                val updated = selected.copy(
-                    endpoint = if (address.bluetooth) selected.endpoint else address,
-                    bluetoothPeer = if (address.bluetooth) address else selected.bluetoothPeer,
-                    lastConnected = System.currentTimeMillis(),
-                )
-                runCatching { store.remember(updated) }
-                computer = updated
+            if (selected != null) {
+                val updated = selected.connectedAt(address, previous.phase == LinkPhase.CONNECTED, System.currentTimeMillis())
+                if (updated !== selected) {
+                    store.rememberConnection(updated)
+                    computer = updated
+                }
             }
         } else if (previous.phase == LinkPhase.CONNECTED) {
             lastDisconnect = value.message

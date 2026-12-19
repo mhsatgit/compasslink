@@ -15,6 +15,7 @@ async function dispatch(app, request) {
     case "pair":
     case "cancel":
     case "configure":
+    case "refresh":
     case "rename":
     case "revoke": {
       const result = await app.devices.command({
@@ -47,7 +48,8 @@ async function dispatch(app, request) {
 }
 
 async function* frames(input) {
-  let pending = Buffer.alloc(0);
+  const empty = Buffer.alloc(0);
+  let pending = empty;
   for await (const chunk of input) {
     let start = 0;
     for (
@@ -57,24 +59,79 @@ async function* frames(input) {
     ) {
       if (pending.length + end - start > REQUEST_BYTES)
         fail("Desktop request exceeded its size limit.");
-      yield Buffer.concat([pending, chunk.subarray(start, end)]).toString(
-        "utf8",
-      );
-      pending = Buffer.alloc(0);
+      yield pending.length
+        ? Buffer.concat([pending, chunk.subarray(start, end)]).toString("utf8")
+        : chunk.toString("utf8", start, end);
+      pending = empty;
       start = end + 1;
     }
     if (pending.length + chunk.length - start > REQUEST_BYTES)
       fail("Desktop request exceeded its size limit.");
-    pending = Buffer.concat([pending, chunk.subarray(start)]);
+    if (start < chunk.length)
+      pending = pending.length
+        ? Buffer.concat([pending, chunk.subarray(start)])
+        : chunk.subarray(start);
   }
 }
 
 async function serveDesktop(app, input, output) {
+  let draining, latest, scheduled;
+  let stopping = false;
+  const pending = new Set();
+
   async function send(message) {
+    while (draining) await draining;
+    if (stopping) return;
     const line = JSON.stringify({ version: 1, ...message }) + "\n";
     if (Buffer.byteLength(line) > RESPONSE_BYTES)
       fail("Desktop response exceeded its size limit.");
-    if (!output.write(line)) await once(output, "drain");
+    if (!output.write(line)) {
+      draining = once(output, "drain").finally(() => {
+        draining = null;
+      });
+      await draining;
+    }
+  }
+
+  // A busy pipe or a burst of frames retains just one replaceable pose.
+  function offerPose(pose) {
+    latest = pose;
+    if (scheduled) return;
+    scheduled = setImmediate(async () => {
+      try {
+        while (draining) await draining;
+        if (latest && !stopping) {
+          const pose = latest;
+          latest = null;
+          await send({ event: "pose", ...pose });
+        }
+      } catch (error) {
+        input.destroy(error);
+      } finally {
+        scheduled = null;
+        if (latest && !stopping) offerPose(latest);
+      }
+    });
+  }
+
+  async function respond(request) {
+    const { id } = request;
+    try {
+      if (request.method === "poses") {
+        if (typeof request.args.enabled !== "boolean")
+          fail("Invalid pose subscription.");
+        latest = null;
+        app.setPoseListener(request.args.enabled ? offerPose : null);
+        await send({ id, result: {} });
+      } else await send({ id, result: await dispatch(app, request) });
+    } catch (error) {
+      await send({
+        id,
+        error: error.code
+          ? "Receiver operation failed. Check the application log."
+          : error.message,
+      });
+    }
   }
 
   try {
@@ -107,19 +164,23 @@ async function serveDesktop(app, input, output) {
       }
       const { id } = request;
       if (request.method === "shutdown") break;
-      try {
-        const result = await dispatch(app, request);
-        await send({ id, result });
-      } catch (error) {
-        await send({
-          id,
-          error: error.code
-            ? "Receiver operation failed. Check the application log."
-            : error.message,
-        });
+      // The receiver serializes mutations. Keep command IDs independent so a
+      // slow pairing job never holds up a release or shutdown.
+      if (pending.size >= 8 && request.method !== "release") {
+        await send({ id, error: "Receiver busy. Try again." });
+      } else if (request.method === "release") {
+        await respond(request);
+      } else {
+        const job = respond(request)
+          .catch((error) => input.destroy(error))
+          .finally(() => pending.delete(job));
+        pending.add(job);
       }
     }
   } finally {
+    stopping = true;
+    clearImmediate(scheduled);
+    app.setPoseListener?.(null);
     input.destroy();
     await app.close();
   }

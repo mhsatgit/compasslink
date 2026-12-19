@@ -16,6 +16,9 @@ internal sealed class ReceiverClient
     private readonly Task monitor;
     private int sequence;
     private volatile bool stopping;
+    internal sealed record Pose(long Sequence, double[] Orientation);
+    private Pose? latest;
+    internal Pose? TakePose() => Interlocked.Exchange(ref latest, null);
 
     internal event Action<string>? Exited;
     internal bool Ready => ready.Task.IsCompletedSuccessfully && !stopping && !monitor.IsCompleted;
@@ -96,6 +99,14 @@ internal sealed class ReceiverClient
                     var message = frame.RootElement;
                     if (message.Get("version").Text() != "1") throw new IOException("Receiver protocol mismatch.");
                     if (message.Get("event").Text() == "ready") ready.TrySetResult();
+                    else if (message.Get("event").Text() == "pose")
+                    {
+                        var q = message.Get("q");
+                        if (q.ValueKind == JsonValueKind.Array && q.GetArrayLength() == 4 &&
+                            message.Get("sequence").TryGetInt64(out var sample) &&
+                            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - message.Get("receivedAt").Number() <= 2000)
+                            Interlocked.Exchange(ref latest, new Pose(sample, [q[0].Number(), q[1].Number(), q[2].Number(), q[3].Number()]));
+                    }
                     else if (message.Get("event").Text() == "failure")
                         throw new IOException(message.Get("error").Text("Receiver startup failed."));
                     else if (message.Get("id") is { ValueKind: JsonValueKind.Number } idValue &&

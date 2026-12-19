@@ -5,6 +5,10 @@ permissions:
 jobs:
   desktop:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24.19.0"]
     steps:
       - uses: actions/checkout@v4
         env:
@@ -14,11 +18,26 @@ jobs:
           GIT_CONFIG_VALUE_0: "false"
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run format:check
+      - name: Compile Windows desktop and input helpers without running them
+        if: matrix.node == '24.19.0'
+        shell: powershell
+        run: |
+          .\pc\windows\InputEngine.ps1 -OutputPath "$env:RUNNER_TEMP\InputEngine.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\start-gamepad.ps1 -BuildOnly
+          .\scripts\test-preview.ps1
+          $env:DOTNET_CLI_HOME = Join-Path $PWD '.tools'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+          foreach ($project in 'desktop/CompassLink', 'bluetooth-host/BluetoothHost') {
+            & .\.tools\gamepad\dotnet\dotnet.exe build "pc/windows/$project.csproj" -c Release -r win-x64 --self-contained true --artifacts-path "$env:RUNNER_TEMP\native" --source https://api.nuget.org/v3/index.json -p:NuGetAudit=false
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
   android:
     runs-on: windows-latest
     steps:
@@ -39,4 +58,4 @@ jobs:
       - name: Build and test the Android app
         shell: pwsh
         working-directory: android
-        run: .\gradlew.bat --no-daemon --console=plain assembleDebug lintDebug testDebugUnitTest
+        run: .\gradlew.bat --no-daemon --console=plain assembleDebug assembleRelease lintDebug lintRelease testDebugUnitTest

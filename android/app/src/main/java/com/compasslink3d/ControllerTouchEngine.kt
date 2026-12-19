@@ -69,13 +69,26 @@ internal class ControllerTouchEngine(
     var steering: TiltSteering? = null
         private set
     val motionExpiry: Long?
-        get() = (contacts.values.mapNotNull { it.lookExpires } + listOfNotNull(steering?.nextEvent)).minOrNull()
+        get() {
+            var earliest = steering?.nextEvent
+            for (contact in contacts.values) {
+                val time = contact.lookExpires ?: continue
+                if (earliest == null || time < earliest) earliest = time
+            }
+            return earliest
+        }
 
-    fun value(id: String) = vectors[id] ?: LayoutPoint(0.0, 0.0)
+    private val centered = LayoutPoint(0.0, 0.0)
+    fun value(id: String) = vectors[id] ?: centered
     fun active(id: String, slot: Slot? = null) = owners.keys.any { it.first == id && (slot == null || slot == it.second) }
     fun touched(id: String) = contacts.values.any { it.target?.model?.id == id }
     fun tiltEnabled(id: String) = steering?.control?.id == id
     fun tracksPointer(id: Int) = contacts[id]?.pointer != null
+    fun pointerOnly(id: Int): Boolean {
+        val contact = contacts[id] ?: return false
+        val type = contact.target?.model?.type ?: return false
+        return contact.pointer != null && !contact.relativeLook && (type == ControlType.TOUCH_LOOK || type == ControlType.TOUCHPAD)
+    }
     fun latched(id: String) = id in latched
     fun activation(control: LayoutControl) = modes[control.id] ?: when {
         control.gyroscope?.activation == GyroEnable.TOGGLE -> ButtonActivation.TOGGLE
@@ -347,10 +360,11 @@ internal class ControllerTouchEngine(
         if (control.type == ControlType.TOUCH_LOOK) return
         if (contact.relativeLook) {
             val drag = point - previousPoint
-            if (drag.length >= .25 * density) {
+            val distance = drag.length
+            if (distance >= .25 * density) {
                 val elapsed = (time - previousAt).coerceIn(8L, 40L)
                 val gain = control.settings.sensitivity * 1000 / (650 * density * elapsed)
-                val scale = minOf(gain, 1 / drag.length)
+                val scale = minOf(gain, 1 / distance)
                 val xDirection = if (control.settings.invertX) -scale else scale
                 val yDirection = if (control.settings.invertY) -scale else scale
                 setAxis(control, LayoutPoint(drag.x * xDirection, drag.y * yDirection))
@@ -358,6 +372,7 @@ internal class ControllerTouchEngine(
             }
             return
         }
+        if (control.type == ControlType.TOUCHPAD) return
         val local = target.box.local(point)
         val x = (2 * local.x / target.box.width).coerceIn(-1.0, 1.0)
         val y = (2 * local.y / target.box.height).coerceIn(-1.0, 1.0)
@@ -405,10 +420,12 @@ internal class ControllerTouchEngine(
     }
 
     private fun changeSlots(contact: Contact, next: Set<Slot>) {
+        if (contact.slots == next) return
         val control = contact.target?.model ?: return
-        for (slot in contact.slots - next) changeOwner(control, slot, false)
+        for (slot in contact.slots) if (slot !in next) changeOwner(control, slot, false)
         var activated = false
-        for (slot in next - contact.slots) {
+        for (slot in next) {
+            if (slot in contact.slots) continue
             if (changeOwner(control, slot, true)) activated = true
         }
         if (activated && control.type != ControlType.JOYSTICK) onPress()

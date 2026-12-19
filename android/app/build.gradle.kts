@@ -20,6 +20,20 @@ android {
     }
     buildToolsVersion = "37.0.0"
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+        // Installable performance checks with release optimizations, without a production key.
+        create("optimized") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.compasslink3d"
         minSdk = 26

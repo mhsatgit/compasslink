@@ -154,7 +154,6 @@ function createController({
     active = null;
     clearTimeout(session.timer);
     lastStop = reason;
-    clearTimeout(session.reportTimer);
     clearMotion(session);
     if (session.gamepad) void gamepad?.disconnect();
     if (
@@ -289,8 +288,6 @@ function createController({
     session.lastAxis = null;
     session.held.clear();
     session.owners.clear();
-    clearTimeout(session.reportTimer);
-    session.reportTimer = null;
     session.gamepad?.reset();
   }
 
@@ -354,15 +351,11 @@ function createController({
     return Math.round(performance.now() - session.switchStarted);
   }
 
-  function reportGamepad(session, immediate) {
-    const flush = () => {
-      clearTimeout(session.reportTimer);
-      session.reportTimer = null;
-      if (active === session && !gamepad.submit(session.gamepad.snapshot()))
-        finish(gamepad.message, true);
-    };
-    if (immediate) flush();
-    else session.reportTimer ??= setTimeout(flush, 16);
+  function reportGamepad(session) {
+    // Android already paces continuous state. A second timer here can cancel
+    // a short excursion when its release arrives in the same socket chunk.
+    if (active === session && !gamepad.submit(session.gamepad.snapshot()))
+      finish(gamepad.message, true);
   }
 
   function synchronize(session, packet) {
@@ -419,6 +412,17 @@ function createController({
       if (!current()) return;
       profileError = null;
       session.profile = profile;
+      session.controls = Array.from(
+        profile.controls.values(),
+        ({ id, label, bindings }) => ({
+          id,
+          label,
+          bindings: Array.from(bindings, ([slot, binding]) => ({
+            slot,
+            action: describeBinding(binding),
+          })),
+        }),
+      );
       session.revision = packet.sequence;
       if (session.version === 5) {
         lastSwitch = {
@@ -537,7 +541,7 @@ function createController({
           });
         else session.held.delete(owner);
         record({ control, slot, label, key: binding.target, action }, true);
-        reportGamepad(session, true);
+        reportGamepad(session);
       }
       return true;
     }
@@ -610,7 +614,7 @@ function createController({
           },
           true,
         );
-        reportGamepad(session, packet.x === 0 && packet.y === 0);
+        reportGamepad(session);
       }
       return true;
     }
@@ -668,7 +672,11 @@ function createController({
   }
 
   function renewMotion(session, motion) {
-    clearTimeout(session.motionTimers.get(motion.id));
+    const timer = session.motionTimers.get(motion.id);
+    if (timer) {
+      timer.refresh();
+      return;
+    }
     session.motionTimers.set(
       motion.id,
       setTimeout(() => releaseMotion(session, motion), MOTION_LEASE_MS),
@@ -727,7 +735,7 @@ function createController({
         hold(session, gyro.id, slot, binding, "UP", gyro.label);
     if (state.analog.size && active === session && session.gamepad) {
       session.gamepad.setMotionAxes(gyro.id, new Map());
-      reportGamepad(session, true);
+      reportGamepad(session);
     }
   }
 
@@ -738,6 +746,7 @@ function createController({
       if (state.held.has(slot) !== pressed)
         (pressed ? down : up).push([slot, binding]);
     }
+    if (!down.length && !up.length) return;
     // Reserve outputs shared by both directions so they stay down. Release
     // obsolete modifiers before pressing keys from the next direction.
     const outputIds = (changes) =>
@@ -798,11 +807,12 @@ function createController({
     );
     state.claims = claims;
     session.gyroscopes.set(gyro.id, state);
-    clearTimeout(state.timer);
-    state.timer = setTimeout(
-      () => releaseGyroscope(session, gyro),
-      MOTION_LEASE_MS,
-    );
+    if (state.timer) state.timer.refresh();
+    else
+      state.timer = setTimeout(
+        () => releaseGyroscope(session, gyro),
+        MOTION_LEASE_MS,
+      );
     applyGyroscopeDigital(session, gyro, state, digital);
     if (active !== session) return true;
     if (
@@ -814,16 +824,14 @@ function createController({
     ) {
       session.gamepad.setMotionAxes(gyro.id, analog);
       state.analog = analog;
-      reportGamepad(session, analog.size === 0);
+      reportGamepad(session);
       if (active !== session) return true;
     }
-    const priority = [...session.profile.gyroscopes.keys()]
-      .filter((id) => session.gyroscopes.has(id))
-      .map((id) => [id, session.gyroscopes.get(id)]);
     const { dx, dy, ticks } = relativeGyroscopeCommands(
       gyro,
       state,
-      priority,
+      session.profile.gyroscopes,
+      session.gyroscopes,
       deltas,
     );
     if (
@@ -1036,19 +1044,7 @@ function createController({
         profileError,
         mappings: legacy ? CONTROLLER_KEYS : {},
         mappingRevision,
-        controls: profile
-          ? Array.from(
-              profile.controls.values(),
-              ({ id, label, bindings }) => ({
-                id,
-                label,
-                bindings: Array.from(bindings, ([slot, binding]) => ({
-                  slot,
-                  action: describeBinding(binding),
-                })),
-              }),
-            )
-          : [],
+        controls: profile ? active.controls : [],
         held: Array.from(
           active?.held.values() ?? [],
           ({ control, slot, label, key }) =>

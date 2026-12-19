@@ -22,8 +22,9 @@ internal data class ControlBox(val center: LayoutPoint, val width: Double, val h
     val halfY = abs(width * sine) / 2 + abs(height * cosine) / 2
 
     fun local(point: LayoutPoint): LayoutPoint {
-        val offset = point - center
-        return LayoutPoint(offset.x * cosine + offset.y * sine, -offset.x * sine + offset.y * cosine)
+        val x = point.x - center.x
+        val y = point.y - center.y
+        return LayoutPoint(x * cosine + y * sine, y * cosine - x * sine)
     }
 
     fun world(local: LayoutPoint) = center + LayoutPoint(local.x * cosine - local.y * sine, local.x * sine + local.y * cosine)
@@ -33,12 +34,17 @@ internal data class ControlBox(val center: LayoutPoint, val width: Double, val h
             abs(center.y - other.center.y) < halfY + other.halfY
 
     fun contains(point: LayoutPoint, round: Boolean, radius: Double = 0.0): Boolean {
-        val local = local(point)
-        if (round) return local.length <= width / 2
-        val x = abs(local.x)
-        val y = abs(local.y)
+        val dx = point.x - center.x
+        val dy = point.y - center.y
+        if (round) return dx * dx + dy * dy <= width * width / 4
+        if (abs(dx) > halfX || abs(dy) > halfY) return false
+        val x = abs(dx * cosine + dy * sine)
+        val y = abs(dy * cosine - dx * sine)
         if (x > width / 2 || y > height / 2) return false
-        return hypot(maxOf(x - width / 2 + radius, 0.0), maxOf(y - height / 2 + radius, 0.0)) <= radius
+        if (radius == 0.0) return true
+        val rx = maxOf(x - width / 2 + radius, 0.0)
+        val ry = maxOf(y - height / 2 + radius, 0.0)
+        return rx * rx + ry * ry <= radius * radius
     }
 }
 

@@ -262,6 +262,11 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
         addView(caption, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = context.px(4) })
     }
     private val area = preview
+    private var pendingHeight: Int? = null
+    private val resizeFrame = Runnable {
+        pendingHeight?.let { resize(it.coerceAtMost(maximum)) }
+        pendingHeight = null
+    }
     val contentHeight: Int get() = area.layoutParams.height
 
     init {
@@ -281,14 +286,17 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
                     it.velocity.trackScreenPosition(event)
                     val dy = (event.rawY - it.y).roundToInt()
                     it.moved = it.moved || abs(dy) > slop
-                    if (it.moved) resize((it.height - dy).coerceIn(0, maximum))
+                    if (it.moved) {
+                        if (pendingHeight == null) postOnAnimation(resizeFrame)
+                        pendingHeight = (it.height - dy).coerceIn(0, maximum)
+                    }
                 }
                 MotionEvent.ACTION_UP -> drag?.let {
                     it.velocity.trackScreenPosition(event)
                     it.velocity.computeCurrentVelocity(1000)
                     val velocity = it.velocity.yVelocity
                     if (!it.moved) view.performClick()
-                    else settle(if (abs(velocity) > minVelocity) velocity < 0 else area.layoutParams.height * 2 >= maximum)
+                    else settle(if (abs(velocity) > minVelocity) velocity < 0 else (pendingHeight ?: area.layoutParams.height) * 2 >= maximum)
                     endDrag()
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -316,6 +324,8 @@ internal class PreviewDrawer(context: Context, preview: LayoutPreview) : LinearL
     }
 
     private fun endDrag() {
+        removeCallbacks(resizeFrame)
+        pendingHeight = null
         drag?.velocity?.recycle()
         drag = null
         parent?.requestDisallowInterceptTouchEvent(false)

@@ -2,15 +2,15 @@ const tls = require("node:tls");
 const net = require("node:net");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const QRCode = require("qrcode");
+const { backgroundJobs } = require("./background");
 const { advertise, listenForPairingDiscovery } = require("./discovery");
 const { startBluetooth } = require("./bluetooth");
-const { createCodeExchange, wireMessage } = require("./pairing-code");
+const { openExchange, wireMessage } = require("./pairing-code");
 const {
   dataDirectory,
   loadIdentity,
   read,
-  writeAtomic,
+  writeAtomicAsync,
   secret,
   hash,
   uuid,
@@ -26,33 +26,14 @@ const safeName = (name) =>
     ? name.trim()
     : "";
 
-function localInterfaces() {
-  return Object.entries(os.networkInterfaces()).flatMap(
-    ([adapter, addresses]) =>
-      addresses
-        .filter(
-          ({ family, internal, address }) =>
-            ["IPv4", 4].includes(family) &&
-            !internal &&
-            Number(address.split(".")[0]) > 0 &&
-            Number(address.split(".")[0]) < 224,
-        )
-        .map(({ address: host }) => ({
-          adapter,
-          host,
-          privateAddress:
-            /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(
-              host,
-            ),
-        })),
-  );
-}
+const { localInterfaces } = require("./interfaces");
 
 function createNetworkReceiver(
   {
     directory = dataDirectory(),
     port = 8766,
-    interfaces = localInterfaces,
+    interfaces,
+    encodeQr,
     discovery = advertise,
     bluetoothEnabled = false,
     bluetoothExecutable,
@@ -66,6 +47,11 @@ function createNetworkReceiver(
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error("Invalid secure receiver port");
   const listeners = new Map();
+  const hostname = os.hostname();
+  const jobs = backgroundJobs();
+  let inventory, inventoryError, scannedAt;
+  const freezeInventory = (items) =>
+    Object.freeze(items.map((item) => Object.freeze({ ...item })));
   const sockets = new Map();
   let identity,
     ticket,
@@ -76,12 +62,14 @@ function createNetworkReceiver(
     last,
     generation = 0;
   let settings = { enabled: enabledByDefault, interfaces: [] };
-  let bluetooth;
+  let bluetooth, startingBluetooth;
   let nextBluetoothStart = 0;
   let stopBroadcast;
   let devices = [];
   let reconcilePromise;
   let commandQueue = Promise.resolve();
+  let deviceQueue = Promise.resolve();
+  let pendingWrites = 0;
   let reconfiguring = false;
   let closed = false;
 
@@ -108,9 +96,23 @@ function createNetworkReceiver(
       throw new Error("Invalid paired device store");
   }
 
-  function saveDevices(next) {
-    writeAtomic(directory, "devices.json", next);
-    devices = next;
+  function saveDevices(edit) {
+    if (closed || pendingWrites >= 32)
+      return Promise.reject(new Error("Device store unavailable"));
+    pendingWrites++;
+    const job = deviceQueue
+      .then(async () => {
+        const next = edit(devices);
+        if (!next || next.length > MAX_DEVICES)
+          throw new Error("Device unavailable");
+        await writeAtomicAsync(directory, "devices.json", next);
+        devices = next;
+      })
+      .finally(() => {
+        pendingWrites--;
+      });
+    deviceQueue = job.catch(() => {});
+    return job;
   }
 
   function send(socket, type, fields = {}, end = false) {
@@ -139,22 +141,24 @@ function createNetworkReceiver(
     }
     const id = crypto.randomUUID();
     const credential = secret();
-    try {
-      saveDevices([
-        ...devices,
-        {
-          id,
-          name: safeName(name),
-          verifier: hash(credential),
-          pairedAt: Date.now(),
-        },
-      ]);
-    } catch {
-      reject(socket, "storage");
-      return;
-    }
+    // Reserve the one-use invitation before yielding to storage.
     ticket = null;
-    send(socket, "paired", { deviceId: id, credential }, true);
+    socket.pause();
+    sockets.get(socket).stage = "saving";
+    saveDevices((current) => [
+      ...current,
+      {
+        id,
+        name: safeName(name),
+        verifier: hash(credential),
+        pairedAt: Date.now(),
+      },
+    ])
+      .then(
+        () => send(socket, "paired", { deviceId: id, credential }, true),
+        () => reject(socket, "storage"),
+      )
+      .finally(() => socket.resume());
   }
 
   function connected(socket, transport = "network") {
@@ -182,6 +186,10 @@ function createNetworkReceiver(
     attach(socket, {
       active: () => socket === active,
       handle(packet) {
+        if (session.stage === "saving" || closed) {
+          socket.destroy();
+          return true;
+        }
         if (session.stage === "authenticated") {
           if (
             packet?.type === "link.ping" &&
@@ -263,39 +271,58 @@ function createNetworkReceiver(
             reject(socket, "invalid-request");
             return true;
           }
-          if (packet.purpose === "controller") {
-            const updated = {
-              ...device,
-              lastConnected: Date.now(),
-              lastEndpoint: socket.remoteAddress,
-            };
-            try {
-              saveDevices(
-                devices.map((item) => (item === device ? updated : item)),
+          const authenticate = () => {
+            if (
+              socket.destroyed ||
+              closed ||
+              !settings.enabled ||
+              !devices.some((item) => item.id === device.id)
+            )
+              return socket.destroy();
+            if (packet.purpose === "controller") {
+              if (active) {
+                sockets.get(active).reason = "Connection replaced";
+                active.destroy();
+              }
+              active = socket;
+            }
+            clearTimeout(deadline);
+            Object.assign(session, {
+              stage: "authenticated",
+              deviceId: device.id,
+              purpose: packet.purpose,
+              token: secret(),
+              sessionId: crypto.randomUUID(),
+              connectedAt: Date.now(),
+            });
+            send(socket, "authenticated", {
+              token: session.token,
+              sessionId: session.sessionId,
+            });
+          };
+          if (packet.purpose === "capture") authenticate();
+          else {
+            socket.pause();
+            session.stage = "saving";
+            saveDevices((current) => {
+              if (
+                socket.destroyed ||
+                !current.some((item) => item.id === device.id)
+              )
+                return null;
+              return current.map((item) =>
+                item.id === device.id
+                  ? {
+                      ...item,
+                      lastConnected: Date.now(),
+                      lastEndpoint: socket.remoteAddress,
+                    }
+                  : item,
               );
-            } catch {
-              reject(socket, "storage");
-              return true;
-            }
-            if (active) {
-              sockets.get(active).reason = "Connection replaced";
-              active.destroy();
-            }
-            active = socket;
+            })
+              .then(authenticate, () => reject(socket, "storage"))
+              .finally(() => socket.resume());
           }
-          clearTimeout(deadline);
-          Object.assign(session, {
-            stage: "authenticated",
-            deviceId: device.id,
-            purpose: packet.purpose,
-            token: secret(),
-            sessionId: crypto.randomUUID(),
-            connectedAt: Date.now(),
-          });
-          send(socket, "authenticated", {
-            token: session.token,
-            sessionId: session.sessionId,
-          });
           return true;
         }
         if (
@@ -410,26 +437,48 @@ function createNetworkReceiver(
   }
 
   async function updateListeners() {
-    if (!settings.enabled || reconfiguring || closed) return;
+    if (reconfiguring || closed) return;
     const current = generation;
+    try {
+      const items = interfaces
+        ? await interfaces()
+        : await jobs.run("interfaces");
+      if (current !== generation || closed) return;
+      inventory = freezeInventory(items);
+      scannedAt = Date.now();
+      inventoryError = null;
+    } catch {
+      inventoryError =
+        "Unable to refresh adapters. Showing the last successful scan.";
+      return;
+    }
+    if (!settings.enabled) return;
     try {
       identity ??= await loadIdentity(directory);
       if (current !== generation) return;
       if (
         bluetoothEnabled &&
+        !startingBluetooth &&
         !bluetooth?.address &&
         Date.now() >= nextBluetoothStart
       ) {
         nextBluetoothStart = Date.now() + 15000;
-        bluetooth = await startBluetooth(
+        startingBluetooth = startBluetooth(
           identity,
           connected,
           bluetoothExecutable,
-        ).catch(() => null);
-        if (current !== generation) return;
+        )
+          .then((host) => {
+            if (current !== generation || closed) return host?.close();
+            bluetooth = host;
+          })
+          .catch(() => {})
+          .finally(() => {
+            startingBluetooth = null;
+          });
       }
       error = null;
-      const addresses = interfaces().filter(
+      const addresses = inventory.filter(
         ({ adapter, host, privateAddress = true }) =>
           net.isIPv4(host) &&
           (settings.interfaces.length
@@ -542,6 +591,7 @@ function createNetworkReceiver(
     generation++;
     cancelPairing();
     await reconcilePromise;
+    await startingBluetooth;
     await bluetooth?.close();
     bluetooth = null;
     nextBluetoothStart = 0;
@@ -559,6 +609,9 @@ function createNetworkReceiver(
 
   async function applyCommand(data) {
     switch (data?.action) {
+      case "refresh":
+        await sweep();
+        return {};
       case "configure": {
         if (
           typeof data.enabled !== "boolean" ||
@@ -573,7 +626,7 @@ function createNetworkReceiver(
           enabled: data.enabled,
           interfaces: [...new Set(data.interfaces)],
         };
-        writeAtomic(directory, "network.json", next);
+        await writeAtomicAsync(directory, "network.json", next);
         settings = next;
         error = discoveryError = null;
         reconfiguring = true;
@@ -592,13 +645,18 @@ function createNetworkReceiver(
         )
           break;
         cancelPairing();
+        const value = secret();
+        const exchange = await openExchange(
+          await jobs.run("register", {
+            fingerprint: identity.fingerprint,
+            value,
+          }),
+        );
+        if (closed || (!listeners.size && !bluetooth?.address)) return null;
         const endpoints = [...listeners.values()]
           .slice(0, 8)
           .map(({ host, port }) => ({ host, port }));
-        const value = secret();
-        const exchange = await createCodeExchange(identity.fingerprint, value);
         const expiresAt = Date.now() + pairWindow;
-        ticket = { value, expiresAt, exchange, attempts: 0 };
         const payload = {
           type: "compasslink.pair",
           version: 2,
@@ -610,13 +668,19 @@ function createNetworkReceiver(
           ticket: value,
           expiresAt,
         };
-        const image = await QRCode.toBuffer(JSON.stringify(payload), {
+        const options = {
           type: "png",
           errorCorrectionLevel: "M",
           scale: 4,
-        });
+        };
+        const json = JSON.stringify(payload);
+        const image = encodeQr
+          ? await encodeQr(json, options)
+          : await jobs.run("qr", { payload: json, options });
+        if (closed || Date.now() >= expiresAt) return null;
+        ticket = { value, expiresAt, exchange, attempts: 0 };
         return {
-          png: image.toString("base64"),
+          png: Buffer.from(image).toString("base64"),
           code: exchange.code,
           expiresAt,
         };
@@ -630,13 +694,17 @@ function createNetworkReceiver(
         if (!device || (data.action === "rename" && !safeName(data.name)))
           break;
         if (data.action === "rename") {
-          saveDevices(
-            devices.map((item) =>
-              item === device ? { ...item, name: safeName(data.name) } : item,
+          await saveDevices((current) =>
+            current.map((item) =>
+              item.id === device.id
+                ? { ...item, name: safeName(data.name) }
+                : item,
             ),
           );
         } else {
-          saveDevices(devices.filter((item) => item !== device));
+          await saveDevices((current) =>
+            current.filter((item) => item.id !== device.id),
+          );
           for (const [socket, session] of sockets)
             if (session.deviceId === device.id) {
               session.reason = "Device revoked";
@@ -652,15 +720,25 @@ function createNetworkReceiver(
 
   function snapshot() {
     const session = sockets.get(active);
+    // Embedders may inspect settings before start(). Never rescan on a read.
+    if (!inventory && !timer && !closed) {
+      try {
+        inventory = freezeInventory((interfaces ?? localInterfaces)());
+      } catch {
+        inventory = [];
+        inventoryError = "Unable to load adapters.";
+      }
+    }
     return {
       ...settings,
       port,
-      error,
+      error: inventoryError ?? error,
+      scannedAt,
       discoveryError,
-      name: identity?.name ?? os.hostname(),
+      name: identity?.name ?? hostname,
       id: identity?.id,
       fingerprint: identity?.fingerprint,
-      available: interfaces(),
+      available: inventory ?? [],
       endpoints: [...listeners.values()].map(({ host, adapter, port }) => ({
         host,
         adapter,
@@ -699,7 +777,9 @@ function createNetworkReceiver(
     closed = true;
     stopBroadcast?.();
     clearInterval(timer);
+    await jobs.close();
     await commandQueue;
+    await deviceQueue;
     await stopListeners();
   }
   return { start, close, snapshot, command, authorization };

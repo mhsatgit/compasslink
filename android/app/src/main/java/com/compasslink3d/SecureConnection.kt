@@ -58,6 +58,14 @@ internal class LegacyAdbConnector(private val grant: ControllerGrant) : SessionC
     }
 }
 
+internal fun connectionAttempts(endpoints: List<ConnectionEndpoint>): List<ConnectionEndpoint> {
+    val unique = endpoints.distinct()
+    if (unique.size <= 8) return unique
+    val first = unique.take(8)
+    val bluetooth = unique.firstOrNull { it.bluetooth } ?: return first
+    return if (first.any { it.bluetooth }) first else first.take(7) + bluetooth
+}
+
 internal class SecureConnector(
     private val local: SecureConnection,
     private val device: PairedComputer,
@@ -193,7 +201,7 @@ internal class SecureConnection(private val context: Context) {
     ): T {
         var mismatch: LinkException? = null
         var bluetoothFailure: IOException? = null
-        for (endpoint in endpoints.take(8)) {
+        for (endpoint in connectionAttempts(endpoints)) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val link = try {
                 if (endpoint.bluetooth && !allowBluetooth()) continue

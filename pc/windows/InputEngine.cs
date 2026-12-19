@@ -51,6 +51,7 @@ namespace CompassLink
         private bool hidReleasePending;
         private byte hidButtons;
         private readonly byte[] mouseReport = new byte[7] { 6, 0, 0, 0, 0, 0, 0 };
+        private readonly byte[] keyReport = new byte[2];
         private long deadline;
         private bool faulted;
 
@@ -135,10 +136,30 @@ namespace CompassLink
                 return;
             }
 
+            // The high-frequency movement path need not allocate an array and
+            // three strings for every sample. Keep strict field boundaries.
+            if (line.StartsWith("move ", StringComparison.Ordinal))
+            {
+                int x, y;
+                int separator = line.IndexOf(' ', 5);
+                if (separator < 0 || !TryDelta(line, 5, separator, 512, out x) ||
+                    !TryDelta(line, separator + 1, line.Length, 512, out y))
+                    Fault("Invalid Windows input command");
+                else if (hidMouse) SubmitHidMouse(x, y, 0);
+                else if (!SendMouse(Move | MoveNoCoalesce, x, y, 0)) SendFailure();
+                return;
+            }
+            if (line.StartsWith("wheel ", StringComparison.Ordinal))
+            {
+                int ticks;
+                if (!TryDelta(line, 6, line.Length, 8, out ticks)) Fault("Invalid Windows input command");
+                else if (hidMouse) SubmitHidMouse(0, 0, ticks);
+                else if (!SendMouse(Wheel, 0, 0, unchecked((uint)(ticks * 120)))) SendFailure();
+                return;
+            }
             var parts = line.Split(' ');
             ushort key;
             uint button;
-            int x, y;
             if (parts.Length == 2 && (parts[0] == "down" || parts[0] == "up") &&
                 TryKey(parts[1], out key))
             {
@@ -158,17 +179,6 @@ namespace CompassLink
                 MouseButtons.TryGetValue(parts[1], out button))
             {
                 SetMouse(button, parts[0] == "mouse-down");
-            }
-            else if (parts.Length == 3 && parts[0] == "move" &&
-                TryDelta(parts[1], 512, out x) && TryDelta(parts[2], 512, out y))
-            {
-                if (hidMouse) SubmitHidMouse(x, y, 0);
-                else if (!SendMouse(Move | MoveNoCoalesce, x, y, 0)) SendFailure();
-            }
-            else if (parts.Length == 2 && parts[0] == "wheel" && TryDelta(parts[1], 8, out y))
-            {
-                if (hidMouse) SubmitHidMouse(0, 0, y);
-                else if (!SendMouse(Wheel, 0, 0, unchecked((uint)(y * 120)))) SendFailure();
             }
             else Fault("Invalid Windows input command");
         }
@@ -195,19 +205,32 @@ namespace CompassLink
             return false;
         }
 
-        private static bool TryDelta(string value, int max, out int result)
+        private static bool TryDelta(string line, int start, int end, int max, out int result)
         {
-            return int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out result) &&
-                result >= -max && result <= max;
+            result = 0;
+            if (start >= end) return false;
+            bool negative = line[start] == '-';
+            if (negative || line[start] == '+') start++;
+            if (start == end) return false;
+            for (int i = start; i < end; i++)
+            {
+                int digit = line[i] - '0';
+                if (digit < 0 || digit > 9) return false;
+                result = result * 10 + digit;
+                if (result > max) return false;
+            }
+            if (negative) result = -result;
+            return true;
         }
 
         private void SetKey(ushort key, bool down)
         {
             if (keyboard != null)
             {
-                var command = new[] { (byte)(down ? 1 : 2), (byte)key };
+                keyReport[0] = (byte)(down ? 1 : 2);
+                keyReport[1] = (byte)key;
                 if (down) hidReleasePending = true;
-                keyboard.Write(command, 0, command.Length);
+                keyboard.Write(keyReport, 0, keyReport.Length);
                 return;
             }
             KeyboardInput stroke;

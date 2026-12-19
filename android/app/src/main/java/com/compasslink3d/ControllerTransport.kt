@@ -45,7 +45,6 @@ internal class ControllerTransport(
         val touch = TouchPointerQueue()
         val motionReports = MotionPointerReports()
         val continuous = ContinuousInput()
-        val wake = ArrayBlockingQueue<Unit>(1)
         @Volatile var authenticated = false
         @Volatile var pending: Pending? = null
         @Volatile var failure: String? = null
@@ -64,11 +63,13 @@ internal class ControllerTransport(
     }
 
     private val samples = SensorOutbox()
+    private val wake = ArrayBlockingQueue<Unit>(1)
+    val coalescedSamples get() = samples.coalesced
+    val staleSamples get() = samples.stale
     val sentPoses get() = samples.sent
     private val requested = AtomicReference(descriptor?.let(::ProfileRequest))
     @Volatile var freshMotion = emptyList<String>()
     private val connection = AtomicReference<Socket?>()
-    private val controllerLink = AtomicReference<ControllerLink?>()
     private val readyLink = AtomicReference<ControllerLink?>()
     private val profileLock = Any()
     private val overflow = AtomicInteger()
@@ -105,7 +106,6 @@ internal class ControllerTransport(
                             ControllerLink(established.socket, ControllerProtocol(it, OutputMode.HYBRID))
                         }
                         controller = link
-                        controllerLink.set(link)
                         if (link != null) replies = readReplies(established, link, roundTrip)
                         writePackets(established.writer, link, roundTrip)
                     } catch (error: LinkException) {
@@ -114,7 +114,6 @@ internal class ControllerTransport(
                         // Close and retry the transport below.
                     } finally {
                         readyLink.getAndSet(null)?.clearInput()
-                        controllerLink.set(null)
                         samples.discard()
                         freshMotion = emptyList()
                         connection.getAndSet(null)?.let(::closeSocket)
@@ -141,81 +140,97 @@ internal class ControllerTransport(
         var nextControl = 0L
         var nextSample = 0L
         var nextContinuous = 0L
+        var nextPing = if (roundTrip == null) Long.MAX_VALUE else 0L
         while (running) {
             val now = SystemClock.elapsedRealtime()
             if (link?.socket?.isClosed == true) return
-            if (roundTrip != null && now - roundTrip.sentAt >= 2000) {
+            if (roundTrip != null && now >= nextPing) {
+                nextPing = nextDeadline(nextPing, now, 2000)
                 roundTrip.sentAt = now
                 writer.sendLine(linkMessage("ping").put("nonce", now).apply {
                     roundTrip.roundTripMs?.let { put("rttMs", it) }
                 }.toString())
             }
-            if (now >= nextSample) {
-                samples.writeLatest { writer.sendLine(it.encode()) }
-                nextSample = now + 20
-            }
-            if (link == null) {
-                Thread.sleep(20)
-                continue
-            }
-            val request = requested.get()
-            if (request == null && link.authenticated) {
-                link.authenticated = false
-                link.pending = null
-                writer.sendLine(link.protocol.stop())
-                nextControl = 0
-            }
-            if (request != null && link.authenticated && link.pending?.request !== request) {
-                val (revision, message) = link.protocol.profile(request.descriptor)
-                link.pending = Pending(request, revision)
-                writer.sendLine(message)
-            }
-            if (request != null && now >= nextControl) {
-                val authenticated = link.authenticated
-                writer.sendLine(if (authenticated) link.protocol.heartbeat(freshMotion = freshMotion) else link.protocol.start())
-                nextControl = now + if (authenticated) 500 else 1000
-            }
-            val pending = link.pending
-            if (readyLink.get() === link && pending != null && pending.request === requested.get()) {
-                val event = link.ordered.poll(SystemClock.uptimeMillis())
-                if (event != null) {
-                    writer.sendLine(link.protocol.input(event, pending.revision))
-                    continue
+            if (link != null) {
+                val request = requested.get()
+                if (request == null && link.authenticated) {
+                    link.authenticated = false
+                    link.pending = null
+                    writer.sendLine(link.protocol.stop())
+                    nextControl = 0
                 }
-                var touchWritten = false
-                val uptime = SystemClock.uptimeMillis()
-                // Keep each sample distinct; flush a group only when Android already delivered a batch.
-                // Give button edges and neutral releases priority over any pending movement.
-                for (index in 0 until 16) {
-                    if (!link.ordered.isEmpty || pending.request !== requested.get()) break
-                    val pointer = link.touch.poll(uptime) ?: break
-                    writer.sendLine(link.protocol.input(pointer, pending.revision), flushNow = false)
-                    touchWritten = true
+                if (request != null && link.authenticated && link.pending?.request !== request) {
+                    val (revision, message) = link.protocol.profile(request.descriptor)
+                    link.pending = Pending(request, revision)
+                    writer.sendLine(message, limit = 32768)
                 }
-                if (touchWritten) writer.flush()
-                if (link.ordered.isEmpty) {
-                    // Gyro reports are already paced and integrated by the sensor processor.
-                    // Do not quantize them a second time to the slower analog update interval.
-                    val updates = if (now >= nextContinuous) {
-                        nextContinuous = now + 25
-                        link.continuous.drain()
-                    } else link.continuous.drainGyroscopes()
-                    var written = false
-                    for (update in updates) {
-                        if (pending.request !== requested.get()) break
-                        if (link.ordered.any { it == ControllerInput.Neutral || it is ControllerInput.ConfirmedNeutral }) break
-                        if (update is ControllerInput.Gyroscope && link.ordered.any {
-                            it is ControllerInput.Gyroscope && it.control == update.control
-                        }) continue
-                        if (update is ControllerInput.Gyroscope && !freshMotion(update.timestampNs, SystemClock.elapsedRealtimeNanos())) continue
-                        writer.sendLine(link.protocol.input(update, pending.revision), flushNow = false)
-                        written = true
+                if (request != null && now >= nextControl) {
+                    val authenticated = link.authenticated
+                    writer.sendLine(if (authenticated) link.protocol.heartbeat(freshMotion = freshMotion) else link.protocol.start())
+                    nextControl = nextDeadline(nextControl, now, if (authenticated) 500 else 1000)
+                }
+                val pending = link.pending
+                if (readyLink.get() === link && pending != null && pending.request === requested.get()) {
+                    val event = link.ordered.poll(SystemClock.uptimeMillis())
+                    if (event != null) {
+                        writer.sendLine(link.protocol.input(event, pending.revision))
+                        continue
                     }
-                    if (written) writer.flush()
+                    var touchWritten = false
+                    val uptime = SystemClock.uptimeMillis()
+                    // Keep each sample distinct; flush a group only when Android already delivered a batch.
+                    // Give button edges and neutral releases priority over any pending movement.
+                    for (index in 0 until 16) {
+                        if (index > 0 && SystemClock.uptimeMillis() - uptime >= 2) break
+                        if (!link.ordered.isEmpty || pending.request !== requested.get()) break
+                        val pointer = link.touch.poll(uptime) ?: break
+                        writer.sendLine(link.protocol.input(pointer, pending.revision), flushNow = false)
+                        touchWritten = true
+                    }
+                    if (touchWritten) writer.flush()
+                    if (link.ordered.isEmpty) {
+                        // Gyro reports are already paced and integrated by the sensor processor.
+                        // Do not quantize them a second time to the slower analog update interval.
+                        // Select the batch atomically with respect to an edge or a profile change.
+                        // No encoding, I/O or waiting happens under the producer lock.
+                        val updates = synchronized(profileLock) {
+                            if (!link.ordered.isEmpty || pending.request !== requested.get()) emptyList()
+                            else if (now >= nextContinuous && link.continuous.hasPending) {
+                                nextContinuous = nextDeadline(nextContinuous, now, 25)
+                                link.continuous.drain()
+                            } else link.continuous.drainGyroscopes()
+                        }
+                        var written = false
+                        for (update in updates) {
+                            if (pending.request !== requested.get()) break
+                            if (link.ordered.any { it == ControllerInput.Neutral || it is ControllerInput.ConfirmedNeutral }) break
+                            if (update is ControllerInput.Gyroscope && link.ordered.any {
+                                it is ControllerInput.Gyroscope && it.control == update.control
+                            }) continue
+                            if (update is ControllerInput.Gyroscope && !freshMotion(update.timestampNs, SystemClock.elapsedRealtimeNanos())) continue
+                            writer.sendLine(link.protocol.input(update, pending.revision), flushNow = false)
+                            written = true
+                        }
+                        if (written) writer.flush()
+                    }
+                    if (!link.ordered.isEmpty) continue
                 }
-                if (link.touch.hasPending) continue
             }
-            link.wake.poll(15, TimeUnit.MILLISECONDS)
+            if (samples.hasPending && now >= nextSample) {
+                samples.writeLatest(SystemClock.elapsedRealtimeNanos()) { writer.sendLine(it.encode()) }
+                nextSample = nextDeadline(nextSample, now, 20)
+            }
+            val ready = link != null && readyLink.get() === link && link.pending?.request === requested.get()
+            if (ready && (link.touch.hasPending || !link.ordered.isEmpty || link.continuous.hasGyroscopes)) continue
+            val deadline = writerDeadline(nextPing,
+                if (link != null && requested.get() != null) nextControl else Long.MAX_VALUE,
+                if (samples.hasPending) nextSample else Long.MAX_VALUE,
+                if (ready && link.continuous.hasPending) nextContinuous else Long.MAX_VALUE)
+            if (deadline == Long.MAX_VALUE) wake.take()
+            else {
+                val wait = deadline - SystemClock.elapsedRealtime()
+                if (wait > 0) wake.poll(wait, TimeUnit.MILLISECONDS)
+            }
         }
     }
 
@@ -247,7 +262,7 @@ internal class ControllerTransport(
                         "controller.ready" -> {
                             if (link.authenticated) continue
                             link.authenticated = true
-                            link.wake.offer(Unit)
+                            wake.offer(Unit)
                             onAuthorized()
                             if (requested.get() != null) onControllerStatus(false, "Synchronizing the controller profile…")
                         }
@@ -258,7 +273,7 @@ internal class ControllerTransport(
                                 pending.request === requested.get() && readyLink.compareAndSet(null, link)
                             }
                             if (ready) {
-                                link.wake.offer(Unit)
+                                wake.offer(Unit)
                                 val status = when (pending.request.descriptor.getString("outputMode")) {
                                     "gamepad" -> "Xbox controller connected in Windows"
                                     "hybrid" -> "Keyboard, mouse and Xbox connected"
@@ -301,12 +316,13 @@ internal class ControllerTransport(
             } finally {
                 readyLink.compareAndSet(link, null)
                 closeSocket(link.socket)
+                wake.offer(Unit)
             }
         }
     }
 
     fun send(sample: SensorSample) {
-        if (running) samples.offer(sample)
+        if (running && samples.offer(sample)) wake.offer(Unit)
     }
 
     fun clearSamples() = samples.reset()
@@ -326,7 +342,7 @@ internal class ControllerTransport(
         freshMotion = emptyList()
         old?.clearInput()
         requested.set(next)
-        controllerLink.get()?.wake?.offer(Unit)
+        wake.offer(Unit)
         true
     }
 
@@ -337,15 +353,13 @@ internal class ControllerTransport(
         if (neutral) {
             link.clearInput()
         }
-        val release = if (event is ControllerInput.Axis &&
-            event.value.x == 0.0 && event.value.y == 0.0) {
-            link.continuous.discardAxis(event.control)
-            true
+        val edge = if (event is ControllerInput.Axis) {
+            link.continuous.isAxisEdge(event)
         } else if (event is ControllerInput.Gyroscope && event.timestampNs == 0L) {
             link.continuous.discardGyroscope(event.control)
             true
         } else false
-        val ordered = release || neutral || event is ControllerInput.Digital || event is ControllerInput.TouchPointer && event.ordered
+        val ordered = edge || neutral || event is ControllerInput.Digital || event is ControllerInput.TouchPointer && event.ordered
         when {
             ordered -> if (!link.ordered.offer(event)) {
                 // Losing even one transition can leave a native output held.
@@ -363,8 +377,7 @@ internal class ControllerTransport(
             event is ControllerInput.TouchPointer -> link.touch.offer(event)
             else -> link.continuous.offer(event)
         }
-        if (ordered || event is ControllerInput.TouchPointer || event is ControllerInput.Pointer || event is ControllerInput.Gyroscope)
-            link.wake.offer(Unit)
+        wake.offer(Unit)
         true
     }
 
@@ -376,7 +389,8 @@ internal class ControllerTransport(
         samples.discard()
     }
 
-    private fun BufferedWriter.sendLine(line: String, flushNow: Boolean = true) {
+    private fun BufferedWriter.sendLine(line: String, flushNow: Boolean = true, limit: Int = 4096) {
+        if (!fitsFrame(line, limit)) throw LinkException("The message exceeds the PC frame limit. Simplify this profile.")
         write(line)
         newLine()
         if (flushNow) flush()
@@ -393,3 +407,15 @@ internal class ControllerTransport(
 
 internal fun reconnectDelay(attempt: Int, jitter: Long = kotlin.random.Random.nextLong(0, 250)): Long =
     (500L shl attempt.coerceIn(0, 4)) + jitter.coerceIn(0, 249)
+
+/** Keep the original cadence after a late wake, skipping missed ticks in constant time. */
+internal fun nextDeadline(previous: Long, now: Long, period: Long): Long =
+    if (previous == 0L) now + period else now + period - (now - previous) % period
+
+internal fun writerDeadline(ping: Long, control: Long, sample: Long, analog: Long): Long =
+    minOf(minOf(ping, control), minOf(sample, analog))
+
+// UTF-8 consumes at most three bytes per UTF-16 code unit. Most input packets
+// are comfortably below the bound and need no second encoding.
+internal fun fitsFrame(line: String, limit: Int): Boolean =
+    line.length <= limit / 3 || (line.length <= limit && line.toByteArray(Charsets.UTF_8).size <= limit)
